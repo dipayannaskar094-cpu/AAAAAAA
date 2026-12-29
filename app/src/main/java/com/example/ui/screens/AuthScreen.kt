@@ -89,7 +89,7 @@ fun AuthScreen(
                 onUnauthenticated = { isCheckingAuto = false },
                 onUnauthorizedEmail = { badEmail ->
                     isCheckingAuto = false
-                    errorMessage = "Access denied for $badEmail. Only the authorized owner account (${AdminConfig.AUTHORIZED_EMAIL}) can sign in."
+                    errorMessage = "Access denied for $badEmail. Only the owner (${AdminConfig.AUTHORIZED_EMAIL}) or an approved Co-Admin can sign in."
                 },
             )
         } else {
@@ -226,12 +226,12 @@ fun AuthScreen(
                         Spacer(modifier = Modifier.width(12.dp))
                         Column {
                             Text(
-                                text = "Single Authorized Owner Only",
+                                text = "Owner & Approved Co-Admins Only",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
                             )
                             Text(
-                                text = "No public registration or tenant login. Protected by Firebase Auth & Firestore security rules.",
+                                text = "No public registration or tenant login. Only the owner (${AdminConfig.AUTHORIZED_EMAIL}) and co-admin emails added by the owner can sign in.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -285,7 +285,7 @@ fun AuthScreen(
                             },
                             onUnauthorizedEmail = { badEmail ->
                                 isLoading = false
-                                errorMessage = "Access denied for $badEmail. Only ${AdminConfig.AUTHORIZED_EMAIL} is authorized."
+                                errorMessage = "Access denied for $badEmail. Ask the owner (${AdminConfig.AUTHORIZED_EMAIL}) to add your email as a Co-Admin."
                             },
                             onAuthCancelled = {
                                 isLoading = false

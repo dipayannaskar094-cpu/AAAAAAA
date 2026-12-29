@@ -346,3 +346,107 @@ test("Expenses, notifications, settings, and immutable audit_logs", async () => 
   );
   await assertFails(db.collection("audit_logs").doc("log_001").delete());
 });
+
+test("Co-Admin RBAC: owner manages allowlist, co-admin manages operations only, revocation is immediate", async () => {
+  const CO_EMAIL = "caretaker@gmail.com";
+  const CO_UID = "co_admin_001";
+  const ownerDb = adminContext().firestore();
+  const coDb = testEnv.authenticatedContext(CO_UID, {
+    email: CO_EMAIL,
+    email_verified: true,
+  }).firestore();
+  const unverifiedCoDb = testEnv.authenticatedContext(CO_UID, {
+    email: CO_EMAIL,
+    email_verified: false,
+  }).firestore();
+  const strangerDb = otherUserContext().firestore();
+  const ts = new Date(Date.now() - 2000);
+
+  // Stranger cannot list co_admins or read co-admin doc
+  await assertFails(strangerDb.collection("co_admins").get());
+  await assertFails(strangerDb.collection("co_admins").doc(CO_EMAIL).get());
+
+  // Unlisted user can check own email doc (exists=false) but still denied on rooms
+  await assertSucceeds(coDb.collection("co_admins").doc(CO_EMAIL).get());
+  await assertFails(coDb.collection("rooms").get());
+
+  // Owner cannot add invalid email doc id or primary owner email
+  await assertFails(
+    ownerDb.collection("co_admins").doc("not-an-email").set({
+      email: "not-an-email",
+      displayName: "Bad",
+      addedByEmail: ADMIN_EMAIL,
+      active: true,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Owner adds co-admin
+  await assertSucceeds(
+    ownerDb.collection("co_admins").doc(CO_EMAIL).set({
+      email: CO_EMAIL,
+      displayName: "Building Caretaker",
+      addedByEmail: ADMIN_EMAIL,
+      active: true,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Unverified co-admin email is still denied
+  await assertFails(unverifiedCoDb.collection("rooms").get());
+
+  // Active verified co-admin can create own admin profile and manage rooms
+  await assertSucceeds(
+    coDb.collection("admins").doc(CO_UID).set({
+      uid: CO_UID,
+      email: CO_EMAIL,
+      displayName: "Building Caretaker",
+      propertyName: "RAM BHAVAN",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(
+    coDb.collection("rooms").doc("room_201").set({
+      roomNumber: "201",
+      floor: 2,
+      monthlyRent: 8000,
+      occupancyStatus: "VACANT",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Co-admin CANNOT list co_admins, add/delete co_admins, or edit settings
+  await assertFails(coDb.collection("co_admins").get());
+  await assertFails(
+    coDb.collection("co_admins").doc("hacker@gmail.com").set({
+      email: "hacker@gmail.com",
+      displayName: "Hacker",
+      addedByEmail: ADMIN_EMAIL,
+      active: true,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertFails(coDb.collection("co_admins").doc(CO_EMAIL).delete());
+  await assertFails(
+    coDb.collection("settings").doc("main").set({
+      defaultBillingCycle: "FIXED_DATE",
+      defaultDueDay: 5,
+      currencySymbol: "₹",
+      timezone: "Asia/Kolkata",
+      propertyName: "RAM BHAVAN",
+      propertyBengaliName: "রাম ভবন",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Owner removes co-admin -> immediate revocation
+  await assertSucceeds(ownerDb.collection("co_admins").doc(CO_EMAIL).delete());
+  await assertFails(coDb.collection("rooms").get());
+});
+

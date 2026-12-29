@@ -14,6 +14,20 @@
       },
       "required": ["uid", "email", "displayName", "propertyName", "createdAt", "updatedAt"]
     },
+    "CoAdmin": {
+      "title": "CoAdmin",
+      "description": "Co-admin email authorized by the primary owner to sign in and manage daily property operations.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string" },
+        "displayName": { "type": "string" },
+        "addedByEmail": { "type": "string" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "displayName", "addedByEmail", "active", "createdAt", "updatedAt"]
+    },
     "Property": {
       "title": "Property",
       "description": "Building metadata for Ram Bhavan.",
@@ -193,6 +207,7 @@
   },
   "firestore": {
     "/admins/{adminId}": { "schema": { "$ref": "#/entities/Admin" }, "description": "Authorized admin account profile." },
+    "/co_admins/{emailKey}": { "schema": { "$ref": "#/entities/CoAdmin" }, "description": "Owner-managed co-admin allowlist keyed by lowercase email." },
     "/properties/{propertyId}": { "schema": { "$ref": "#/entities/Property" }, "description": "Building metadata." },
     "/rooms/{roomId}": { "schema": { "$ref": "#/entities/Room" }, "description": "Rental rooms." },
     "/tenants/{tenantId}": { "schema": { "$ref": "#/entities/Tenant" }, "description": "Active and archived tenants." },

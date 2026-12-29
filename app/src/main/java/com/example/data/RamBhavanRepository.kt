@@ -32,12 +32,26 @@ class RamBhavanRepository(
 
     private fun requireAdmin(): Pair<String, String> {
         val user = auth.currentUser
-            ?: throw IllegalStateException("Please sign in with the authorized Google account.")
-        val email = user.email ?: ""
-        check(user.isEmailVerified && email.equals(AdminConfig.AUTHORIZED_EMAIL, ignoreCase = true)) {
-            "Unauthorized account. Only ${AdminConfig.AUTHORIZED_EMAIL} can modify Ram Bhavan data."
+            ?: throw IllegalStateException("Please sign in with an authorized Google account.")
+        val email = user.email?.trim() ?: ""
+        check(user.isEmailVerified && email.isNotEmpty()) {
+            "Verified Google account required to access Ram Bhavan."
         }
         return user.uid to email
+    }
+
+    fun isPrimaryOwner(): Boolean {
+        val user = auth.currentUser ?: return false
+        val email = user.email?.trim() ?: return false
+        return user.isEmailVerified && email.equals(AdminConfig.AUTHORIZED_EMAIL, ignoreCase = true)
+    }
+
+    private fun requirePrimaryOwner(): Pair<String, String> {
+        val (uid, email) = requireAdmin()
+        check(email.equals(AdminConfig.AUTHORIZED_EMAIL, ignoreCase = true)) {
+            "Only the primary owner (${AdminConfig.AUTHORIZED_EMAIL}) can perform this action."
+        }
+        return uid to email
     }
 
     @Suppress("UNCHECKED_CAST")
@@ -89,6 +103,29 @@ class RamBhavanRepository(
     fun observeAuditLogs(): Flow<List<AuditLog>> = observeCollection<AuditLog>("audit_logs")
         .map { list -> list.sortedByDescending { it.createdAt?.seconds ?: 0L } }
 
+    fun observeCoAdmins(): Flow<List<CoAdmin>> = flow {
+        val (uid, _) = requirePrimaryOwner()
+        emitAll(
+            db.collection("co_admins")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(CoAdmin::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedBy { it.email }
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val toLog = firestoreError ?: (error as? Exception)
+                    if (toLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(toLog, OperationType.LIST, "co_admins")
+                    }
+                    throw error
+                }
+        )
+    }
+
     fun observeSettings(): Flow<AppSettings?> = flow {
         val (uid, _) = requireAdmin()
         val ref = db.collection("settings").document("main")
@@ -134,27 +171,29 @@ class RamBhavanRepository(
                 ).await()
             }
 
-            val settingsRef = db.collection("settings").document("main")
-            path = settingsRef.path
-            if (!settingsRef.get().await().exists()) {
-                settingsRef.set(
-                    mapOf(
-                        "defaultBillingCycle" to BillingCycle.FIXED_DATE.name,
-                        "defaultDueDay" to 5L,
-                        "customCategories" to emptyList<String>(),
-                        "reminderDaysBefore" to 3L,
-                        "autoRemindersEnabled" to true,
-                        "paymentAlertsEnabled" to true,
-                        "overdueAlertsEnabled" to true,
-                        "expenseAlertsEnabled" to true,
-                        "currencySymbol" to AdminConfig.CURRENCY_SYMBOL,
-                        "timezone" to AdminConfig.TIMEZONE_ID,
-                        "propertyName" to AdminConfig.PROPERTY_NAME,
-                        "propertyBengaliName" to AdminConfig.PROPERTY_BENGALI_NAME,
-                        "createdAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                    )
-                ).await()
+            if (isPrimaryOwner()) {
+                val settingsRef = db.collection("settings").document("main")
+                path = settingsRef.path
+                if (!settingsRef.get().await().exists()) {
+                    settingsRef.set(
+                        mapOf(
+                            "defaultBillingCycle" to BillingCycle.FIXED_DATE.name,
+                            "defaultDueDay" to 5L,
+                            "customCategories" to emptyList<String>(),
+                            "reminderDaysBefore" to 3L,
+                            "autoRemindersEnabled" to true,
+                            "paymentAlertsEnabled" to true,
+                            "overdueAlertsEnabled" to true,
+                            "expenseAlertsEnabled" to true,
+                            "currencySymbol" to AdminConfig.CURRENCY_SYMBOL,
+                            "timezone" to AdminConfig.TIMEZONE_ID,
+                            "propertyName" to AdminConfig.PROPERTY_NAME,
+                            "propertyBengaliName" to AdminConfig.PROPERTY_BENGALI_NAME,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        )
+                    ).await()
+                }
             }
 
             val propRef = db.collection("properties").document("ram_bhavan")
@@ -177,6 +216,77 @@ class RamBhavanRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- Co-Admin Management (Primary Owner Only) ---
+    suspend fun addCoAdmin(emailInput: String, displayNameInput: String): Result<Unit> {
+        var path = "co_admins"
+        return try {
+            val (_, ownerEmail) = requirePrimaryOwner()
+            val cleanEmail = emailInput.trim().lowercase(Locale.ROOT)
+            require(cleanEmail.length in 5..200 && Regex("^[^/\\s@]+@[^/\\s@]+\\.[^/\\s@]+$").matches(cleanEmail)) {
+                "Enter a valid Google email address."
+            }
+            require(!cleanEmail.equals(AdminConfig.AUTHORIZED_EMAIL, ignoreCase = true)) {
+                "This email is already the primary owner."
+            }
+            val cleanName = displayNameInput.trim().ifBlank { cleanEmail.substringBefore("@") }.take(120)
+            val docRef = db.collection("co_admins").document(cleanEmail)
+            path = docRef.path
+            val existing = docRef.get().await()
+            val batch = db.batch()
+            if (existing.exists()) {
+                batch.update(
+                    docRef,
+                    mapOf(
+                        "displayName" to cleanName,
+                        "active" to true,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                )
+            } else {
+                batch.set(
+                    docRef,
+                    mapOf(
+                        "email" to cleanEmail,
+                        "displayName" to cleanName,
+                        "addedByEmail" to ownerEmail.lowercase(Locale.ROOT),
+                        "active" to true,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                )
+            }
+            addAuditToBatch(batch, "CO_ADMIN_ADDED", "co_admin", cleanEmail, "Authorized co-admin $cleanName ($cleanEmail)", ownerEmail)
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun removeCoAdmin(coAdmin: CoAdmin): Result<Unit> {
+        val cleanEmail = coAdmin.email.ifBlank { coAdmin.id }.trim().lowercase(Locale.ROOT)
+        val path = "co_admins/$cleanEmail"
+        return try {
+            val (_, ownerEmail) = requirePrimaryOwner()
+            require(cleanEmail.isNotEmpty() && !cleanEmail.equals(AdminConfig.AUTHORIZED_EMAIL, ignoreCase = true)) {
+                "Cannot remove the primary owner."
+            }
+            val batch = db.batch()
+            batch.delete(db.collection("co_admins").document(cleanEmail))
+            addAuditToBatch(batch, "CO_ADMIN_REMOVED", "co_admin", cleanEmail, "Removed co-admin ${coAdmin.displayName} ($cleanEmail)", ownerEmail)
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
             Result.failure(e)
         }
     }
@@ -879,7 +989,7 @@ class RamBhavanRepository(
     ): Result<Unit> {
         val path = "settings/main"
         return try {
-            val (_, email) = requireAdmin()
+            val (_, email) = requirePrimaryOwner()
             val batch = db.batch()
             batch.update(
                 db.collection("settings").document("main"),

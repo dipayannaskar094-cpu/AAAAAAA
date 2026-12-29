@@ -130,6 +130,18 @@ data class AdminProfile(
 
 @Keep
 @IgnoreExtraProperties
+data class CoAdmin(
+    @DocumentId val id: String = "",
+    val email: String = "",
+    val displayName: String = "",
+    val addedByEmail: String = "",
+    val active: Boolean = true,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+)
+
+@Keep
+@IgnoreExtraProperties
 data class PropertyInfo(
     @DocumentId val id: String = "",
     val name: String = AdminConfig.PROPERTY_NAME,

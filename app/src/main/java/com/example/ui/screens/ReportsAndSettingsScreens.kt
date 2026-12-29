@@ -22,14 +22,17 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Payments
+import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.ReceiptLong
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material.icons.filled.TrendingDown
 import androidx.compose.material.icons.filled.TrendingUp
@@ -68,6 +71,7 @@ import com.example.data.AdminConfig
 import com.example.data.AppSettings
 import com.example.data.AuditLog
 import com.example.data.BillingCycle
+import com.example.data.CoAdmin
 import com.example.data.Expense
 import com.example.data.NotificationItem
 import com.example.data.PaymentRecord
@@ -430,6 +434,10 @@ fun NotificationsDialog(
 fun SettingsDialog(
     adminDisplayName: String,
     adminEmail: String,
+    isPrimaryOwner: Boolean,
+    coAdmins: List<CoAdmin>,
+    onAddCoAdmin: (String, String, (Boolean) -> Unit) -> Unit,
+    onRemoveCoAdmin: (CoAdmin, (Boolean) -> Unit) -> Unit,
     settings: AppSettings?,
     auditLogs: List<AuditLog>,
     onDismiss: () -> Unit,
@@ -450,6 +458,40 @@ fun SettingsDialog(
     var phone by remember(settings) { mutableStateOf(settings?.ownerPhone ?: "") }
     var upiId by remember(settings) { mutableStateOf(settings?.ownerUpiId ?: "") }
     var showAuditLogs by remember { mutableStateOf(false) }
+
+    // Co-admin form state (Primary Owner only)
+    var coAdminEmail by remember { mutableStateOf("") }
+    var coAdminName by remember { mutableStateOf("") }
+    var coAdminError by remember { mutableStateOf<String?>(null) }
+    var pendingRemoveCoAdmin by remember { mutableStateOf<CoAdmin?>(null) }
+
+    if (pendingRemoveCoAdmin != null) {
+        val target = pendingRemoveCoAdmin!!
+        AlertDialog(
+            onDismissRequest = { pendingRemoveCoAdmin = null },
+            title = { Text("Remove Co-Admin?") },
+            text = {
+                Text("${target.displayName} (${target.email}) will immediately lose access to Ram Bhavan.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onRemoveCoAdmin(target) {
+                            pendingRemoveCoAdmin = null
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = RamBhavanTheme.status.overdue),
+                    modifier = Modifier.testTag("confirm_remove_coadmin_button"),
+                ) {
+                    Text("Remove")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingRemoveCoAdmin = null }) { Text("Cancel") }
+            },
+        )
+        return
+    }
 
     if (showAuditLogs) {
         AlertDialog(
@@ -491,48 +533,192 @@ fun SettingsDialog(
             ) {
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f))) {
                     Column(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
-                        Text(adminDisplayName.ifBlank { "Property Owner" }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                        Text("Authorized: $adminEmail", style = MaterialTheme.typography.bodySmall)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                adminDisplayName.ifBlank { if (isPrimaryOwner) "Property Owner" else "Co-Admin" },
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                if (isPrimaryOwner) "PRIMARY OWNER" else "CO-ADMIN",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        Text("Signed in: $adminEmail", style = MaterialTheme.typography.bodySmall)
                         Text("${AdminConfig.PROPERTY_NAME} (${AdminConfig.PROPERTY_BENGALI_NAME}) • ₹ • Asia/Kolkata", style = MaterialTheme.typography.labelSmall)
                     }
                 }
 
-                Text("Property Information", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                OutlinedTextField(address, { address = it }, label = { Text("Building Address") }, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(phone, { phone = it }, label = { Text("Owner Phone") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(upiId, { upiId = it }, label = { Text("Owner UPI ID (for receipts)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-
-                Text("Default Rent Billing", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    BillingCycle.entries.forEach { bc ->
-                        FilterChip(selected = billingCycle == bc, onClick = { billingCycle = bc }, label = { Text(bc.shortLabel) })
-                    }
-                }
-                OutlinedTextField(dueDay, { dueDay = it.filter { c -> c.isDigit() }.take(2) }, label = { Text("Default Due Day (1–31)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-
-                Text("Custom Expense Categories", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OutlinedTextField(newCategory, { newCategory = it }, label = { Text("Add category") }, singleLine = true, modifier = Modifier.weight(1f))
-                    IconButton(onClick = {
-                        val cleaned = newCategory.trim()
-                        if (cleaned.isNotEmpty() && cleaned !in customCategories && cleaned !in AdminConfig.DEFAULT_EXPENSE_CATEGORIES) {
-                            customCategories = customCategories + cleaned
-                            newCategory = ""
+                // Co-Admin Management Section
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, RamBhavanTheme.status.borderSubtle),
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                Icons.Filled.Security,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                "Co-Admin Access (${coAdmins.size})",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                            )
                         }
-                    }) {
-                        Icon(Icons.Filled.Add, contentDescription = "Add custom category")
+                        if (isPrimaryOwner) {
+                            Text(
+                                "Add a trusted Google email so they can sign in and manage rooms, tenants, rent, and expenses. Only you can add/remove co-admins or change owner settings.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            OutlinedTextField(
+                                value = coAdminEmail,
+                                onValueChange = {
+                                    coAdminEmail = it
+                                    coAdminError = null
+                                },
+                                label = { Text("Co-Admin Gmail") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth().testTag("coadmin_email_input"),
+                            )
+                            OutlinedTextField(
+                                value = coAdminName,
+                                onValueChange = { coAdminName = it },
+                                label = { Text("Name (optional)") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth().testTag("coadmin_name_input"),
+                            )
+                            if (!coAdminError.isNullOrBlank()) {
+                                Text(
+                                    text = coAdminError.orEmpty(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = RamBhavanTheme.status.overdue,
+                                )
+                            }
+                            Button(
+                                onClick = {
+                                    val clean = coAdminEmail.trim().lowercase()
+                                    if (!Regex("^[^/\\s@]+@[^/\\s@]+\\.[^/\\s@]+$").matches(clean)) {
+                                        coAdminError = "Enter a valid email address."
+                                    } else if (clean.equals(AdminConfig.AUTHORIZED_EMAIL, ignoreCase = true)) {
+                                        coAdminError = "Owner email is already authorized."
+                                    } else {
+                                        onAddCoAdmin(clean, coAdminName.trim()) { ok ->
+                                            if (ok) {
+                                                coAdminEmail = ""
+                                                coAdminName = ""
+                                                coAdminError = null
+                                            }
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth().testTag("add_coadmin_button"),
+                            ) {
+                                Icon(Icons.Filled.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Add Co-Admin")
+                            }
+
+                            if (coAdmins.isEmpty()) {
+                                Text(
+                                    "No co-admins added yet. Only your owner account can log in.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            } else {
+                                HorizontalDivider()
+                                coAdmins.forEach { admin ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                admin.displayName.ifBlank { "Co-Admin" },
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                            Text(
+                                                admin.email,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { pendingRemoveCoAdmin = admin },
+                                            modifier = Modifier.testTag("remove_coadmin_${admin.email}"),
+                                        ) {
+                                            Icon(
+                                                Icons.Filled.DeleteOutline,
+                                                contentDescription = "Remove co-admin ${admin.email}",
+                                                tint = RamBhavanTheme.status.overdue,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            Text(
+                                "You are signed in as an approved Co-Admin. Access control and owner settings are managed by ${AdminConfig.AUTHORIZED_EMAIL}.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
-                if (customCategories.isNotEmpty()) {
-                    Text("Custom: ${customCategories.joinToString(", ")}", style = MaterialTheme.typography.bodySmall)
-                }
 
-                Text("Notifications", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                OutlinedTextField(reminderDays, { reminderDays = it.filter { c -> c.isDigit() }.take(2) }, label = { Text("Remind days before due") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                ToggleRow("Auto Rent Reminders", autoReminders) { autoReminders = it }
-                ToggleRow("Payment Received Alerts", paymentAlerts) { paymentAlerts = it }
-                ToggleRow("Overdue Alerts", overdueAlerts) { overdueAlerts = it }
-                ToggleRow("New Expense Alerts", expenseAlerts) { expenseAlerts = it }
+                if (isPrimaryOwner) {
+                    Text("Property Information", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                    OutlinedTextField(address, { address = it }, label = { Text("Building Address") }, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(phone, { phone = it }, label = { Text("Owner Phone") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(upiId, { upiId = it }, label = { Text("Owner UPI ID (for receipts)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+
+                    Text("Default Rent Billing", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        BillingCycle.entries.forEach { bc ->
+                            FilterChip(selected = billingCycle == bc, onClick = { billingCycle = bc }, label = { Text(bc.shortLabel) })
+                        }
+                    }
+                    OutlinedTextField(dueDay, { dueDay = it.filter { c -> c.isDigit() }.take(2) }, label = { Text("Default Due Day (1–31)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+
+                    Text("Custom Expense Categories", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedTextField(newCategory, { newCategory = it }, label = { Text("Add category") }, singleLine = true, modifier = Modifier.weight(1f))
+                        IconButton(onClick = {
+                            val cleaned = newCategory.trim()
+                            if (cleaned.isNotEmpty() && cleaned !in customCategories && cleaned !in AdminConfig.DEFAULT_EXPENSE_CATEGORIES) {
+                                customCategories = customCategories + cleaned
+                                newCategory = ""
+                            }
+                        }) {
+                            Icon(Icons.Filled.Add, contentDescription = "Add custom category")
+                        }
+                    }
+                    if (customCategories.isNotEmpty()) {
+                        Text("Custom: ${customCategories.joinToString(", ")}", style = MaterialTheme.typography.bodySmall)
+                    }
+
+                    Text("Notifications", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                    OutlinedTextField(reminderDays, { reminderDays = it.filter { c -> c.isDigit() }.take(2) }, label = { Text("Remind days before due") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    ToggleRow("Auto Rent Reminders", autoReminders) { autoReminders = it }
+                    ToggleRow("Payment Received Alerts", paymentAlerts) { paymentAlerts = it }
+                    ToggleRow("Overdue Alerts", overdueAlerts) { overdueAlerts = it }
+                    ToggleRow("New Expense Alerts", expenseAlerts) { expenseAlerts = it }
+                }
 
                 OutlinedButton(onClick = onBackupExport, modifier = Modifier.fillMaxWidth()) {
                     Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -556,23 +742,31 @@ fun SettingsDialog(
             }
         },
         confirmButton = {
-            Button(onClick = {
-                onSaveSettings(
-                    billingCycle,
-                    (dueDay.toLongOrNull() ?: 5L).coerceIn(1L, 31L),
-                    customCategories,
-                    (reminderDays.toLongOrNull() ?: 3L).coerceIn(0L, 30L),
-                    autoReminders,
-                    paymentAlerts,
-                    overdueAlerts,
-                    expenseAlerts,
-                    address,
-                    phone,
-                    upiId,
-                ) { ok -> if (ok) onDismiss() }
-            }) { Text("Save") }
+            if (isPrimaryOwner) {
+                Button(onClick = {
+                    onSaveSettings(
+                        billingCycle,
+                        (dueDay.toLongOrNull() ?: 5L).coerceIn(1L, 31L),
+                        customCategories,
+                        (reminderDays.toLongOrNull() ?: 3L).coerceIn(0L, 30L),
+                        autoReminders,
+                        paymentAlerts,
+                        overdueAlerts,
+                        expenseAlerts,
+                        address,
+                        phone,
+                        upiId,
+                    ) { ok -> if (ok) onDismiss() }
+                }) { Text("Save") }
+            } else {
+                TextButton(onClick = onDismiss) { Text("Close") }
+            }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+        dismissButton = {
+            if (isPrimaryOwner) {
+                TextButton(onClick = onDismiss) { Text("Close") }
+            }
+        },
     )
 }
 

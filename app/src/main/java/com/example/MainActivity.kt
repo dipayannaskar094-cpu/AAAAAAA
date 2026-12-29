@@ -81,9 +81,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
-import com.example.auth.isAuthorizedAdminEmail
+import com.example.auth.AdminRole
+import com.example.auth.resolveAdminRole
 import com.example.auth.signOut
 import com.example.data.AdminConfig
+import com.example.data.CoAdmin
 import com.example.data.PaymentRecord
 import com.example.data.RamBhavanRepository
 import com.example.data.Room
@@ -135,26 +137,51 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun AppRoot() {
+    val context = LocalContext.current
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+    var verifiedRole by remember { mutableStateOf(AdminRole.NONE) }
+    var isVerifyingRole by remember { mutableStateOf(Firebase.auth.currentUser != null) }
     var authError by remember { mutableStateOf<String?>(null) }
 
     DisposableEffect(Unit) {
         val listener = FirebaseAuth.AuthStateListener { auth ->
             val user = auth.currentUser
-            if (user != null && (!isAuthorizedAdminEmail(user.email) || !user.isEmailVerified)) {
-                authError = "Access denied for ${user.email ?: "this account"}. Only ${AdminConfig.AUTHORIZED_EMAIL} is authorized."
-                auth.signOut()
-                currentUser = null
+            currentUser = user
+            if (user == null) {
+                verifiedRole = AdminRole.NONE
+                isVerifyingRole = false
             } else {
-                currentUser = user
+                isVerifyingRole = true
             }
         }
         Firebase.auth.addAuthStateListener(listener)
         onDispose { Firebase.auth.removeAuthStateListener(listener) }
     }
 
+    LaunchedEffect(currentUser?.uid) {
+        val user = currentUser
+        if (user == null) {
+            verifiedRole = AdminRole.NONE
+            isVerifyingRole = false
+            return@LaunchedEffect
+        }
+        isVerifyingRole = true
+        val role = resolveAdminRole(context, user)
+        if (role == AdminRole.NONE) {
+            authError = "Access denied for ${user.email ?: "this account"}. Ask the owner (${AdminConfig.AUTHORIZED_EMAIL}) to add your email as a Co-Admin."
+            verifiedRole = AdminRole.NONE
+            isVerifyingRole = false
+            Firebase.auth.signOut()
+            currentUser = null
+        } else {
+            authError = null
+            verifiedRole = role
+            isVerifyingRole = false
+        }
+    }
+
     val user = currentUser
-    if (user == null) {
+    if (user == null || isVerifyingRole || verifiedRole == AdminRole.NONE) {
         AuthScreen(
             onAuthSuccess = {
                 authError = null
@@ -167,7 +194,8 @@ private fun AppRoot() {
             RamBhavanMainApp(
                 adminUid = user.uid,
                 adminEmail = user.email ?: AdminConfig.AUTHORIZED_EMAIL,
-                adminDisplayName = user.displayName ?: "Property Owner",
+                adminDisplayName = user.displayName ?: if (verifiedRole == AdminRole.PRIMARY_OWNER) "Property Owner" else "Co-Admin",
+                isPrimaryOwner = verifiedRole == AdminRole.PRIMARY_OWNER,
             )
         }
     }
@@ -179,6 +207,7 @@ private fun RamBhavanMainApp(
     adminUid: String,
     adminEmail: String,
     adminDisplayName: String,
+    isPrimaryOwner: Boolean,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -197,6 +226,7 @@ private fun RamBhavanMainApp(
                     adminUid = adminUid,
                     adminEmail = adminEmail,
                     adminDisplayName = adminDisplayName,
+                    isPrimaryOwner = isPrimaryOwner,
                 )
             }
         },
@@ -213,6 +243,7 @@ private fun RamBhavanMainApp(
     val notificationsState by vm.notificationsState.collectAsStateWithLifecycle()
     val auditLogsState by vm.auditLogsState.collectAsStateWithLifecycle()
     val settingsState by vm.settingsState.collectAsStateWithLifecycle()
+    val coAdminsState by vm.coAdminsState.collectAsStateWithLifecycle()
     val categories by vm.allExpenseCategories.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -241,6 +272,7 @@ private fun RamBhavanMainApp(
     val settings = (settingsState as? UiState.Success)?.data
     val roomsList = (roomsState as? UiState.Success)?.data ?: emptyList()
     val auditLogs = (auditLogsState as? UiState.Success)?.data ?: emptyList()
+    val coAdmins = (coAdminsState as? UiState.Success)?.data ?: emptyList<CoAdmin>()
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val isExpanded = maxWidth >= 600.dp
@@ -459,6 +491,10 @@ private fun RamBhavanMainApp(
         SettingsDialog(
             adminDisplayName = adminDisplayName,
             adminEmail = adminEmail,
+            isPrimaryOwner = isPrimaryOwner,
+            coAdmins = coAdmins,
+            onAddCoAdmin = { email, name, cb -> vm.addCoAdmin(email, name, cb) },
+            onRemoveCoAdmin = { coAdmin, cb -> vm.removeCoAdmin(coAdmin, cb) },
             settings = settings,
             auditLogs = auditLogs,
             onDismiss = { showSettings = false },

@@ -13,14 +13,32 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function isAuthorizedAdmin() {
+    function isPrimaryAdmin() {
       return isSignedIn() &&
         request.auth.token.email_verified == true &&
-        request.auth.token.email == 'dipayannaskar094@gmail.com';
+        request.auth.token.email.lower() == 'dipayannaskar094@gmail.com';
+    }
+
+    function isAuthorizedCoAdmin() {
+      return isSignedIn() &&
+        request.auth.token.email_verified == true &&
+        request.auth.token.email is string &&
+        exists(/databases/$(database)/documents/co_admins/$(request.auth.token.email.lower())) &&
+        get(/databases/$(database)/documents/co_admins/$(request.auth.token.email.lower())).data.active == true;
+    }
+
+    function isAuthorizedAdmin() {
+      return isPrimaryAdmin() || isAuthorizedCoAdmin();
     }
 
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidEmailDocId(id) {
+      return id is string && id.size() >= 5 && id.size() <= 200 &&
+        id == id.lower() &&
+        id.matches('^[^/\\s@]+@[^/\\s@]+\\.[^/\\s@]+$');
     }
 
     function incoming() {
@@ -66,9 +84,19 @@ service cloud.firestore {
     // --- Validation Helpers ---
     function isValidAdmin(data) {
       return data.uid is string && data.uid == request.auth.uid && data.uid.size() <= 128 &&
-        data.email is string && data.email == request.auth.token.email && data.email.size() <= 200 &&
+        data.email is string && data.email.lower() == request.auth.token.email.lower() && data.email.size() <= 200 &&
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
         data.propertyName is string && data.propertyName.size() >= 1 && data.propertyName.size() <= 120 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidCoAdmin(data, emailKey) {
+      return data.email is string && data.email == emailKey &&
+        data.email.size() >= 5 && data.email.size() <= 200 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+        data.addedByEmail is string && data.addedByEmail.lower() == 'dipayannaskar094@gmail.com' &&
+        data.active is bool &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
     }
@@ -204,7 +232,7 @@ service cloud.firestore {
         isValidTimestamp(data.createdAt);
     }
 
-    // --- Collection Rules (Single Authorized Property Owner Admin) ---
+    // --- Collection Rules (Primary Owner + Owner-Managed Co-Admins) ---
 
     match /admins/{adminId} {
       allow list: if isAuthorizedAdmin();
@@ -220,6 +248,24 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'propertyName', 'updatedAt']);
       allow delete: if false;
+    }
+
+    match /co_admins/{emailKey} {
+      allow list: if isPrimaryAdmin();
+      allow get: if isPrimaryAdmin() ||
+        (isSignedIn() && request.auth.token.email_verified == true && isValidEmailDocId(emailKey) && emailKey == request.auth.token.email.lower());
+      allow create: if isPrimaryAdmin() && isValidEmailDocId(emailKey) &&
+        emailKey != 'dipayannaskar094@gmail.com' &&
+        incoming().keys().hasAll(['email', 'displayName', 'addedByEmail', 'active', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['email', 'displayName', 'addedByEmail', 'active', 'createdAt', 'updatedAt']) &&
+        isValidCoAdmin(incoming(), emailKey);
+      allow update: if isPrimaryAdmin() && isValidEmailDocId(emailKey) &&
+        isValidCoAdmin(incoming(), emailKey) &&
+        incoming().email == existing().email &&
+        incoming().addedByEmail == existing().addedByEmail &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'active', 'updatedAt']);
+      allow delete: if isPrimaryAdmin() && isValidEmailDocId(emailKey);
     }
 
     match /properties/{propertyId} {
@@ -335,11 +381,11 @@ service cloud.firestore {
     match /settings/{settingId} {
       allow list: if isAuthorizedAdmin();
       allow get: if isAuthorizedAdmin() && isValidId(settingId);
-      allow create: if isAuthorizedAdmin() && isValidId(settingId) &&
+      allow create: if isPrimaryAdmin() && isValidId(settingId) &&
         incoming().keys().hasAll(['defaultBillingCycle', 'defaultDueDay', 'currencySymbol', 'timezone', 'propertyName', 'propertyBengaliName', 'createdAt', 'updatedAt']) &&
         incoming().keys().hasOnly(['defaultBillingCycle', 'defaultDueDay', 'customCategories', 'reminderDaysBefore', 'autoRemindersEnabled', 'paymentAlertsEnabled', 'overdueAlertsEnabled', 'expenseAlertsEnabled', 'currencySymbol', 'timezone', 'propertyName', 'propertyBengaliName', 'propertyAddress', 'ownerPhone', 'ownerUpiId', 'createdAt', 'updatedAt']) &&
         isValidSettings(incoming());
-      allow update: if isAuthorizedAdmin() && isValidId(settingId) &&
+      allow update: if isPrimaryAdmin() && isValidId(settingId) &&
         isValidSettings(incoming()) &&
         incoming().createdAt == existing().createdAt &&
         incoming().diff(existing()).affectedKeys().hasOnly(['defaultBillingCycle', 'defaultDueDay', 'customCategories', 'reminderDaysBefore', 'autoRemindersEnabled', 'paymentAlertsEnabled', 'overdueAlertsEnabled', 'expenseAlertsEnabled', 'currencySymbol', 'timezone', 'propertyName', 'propertyBengaliName', 'propertyAddress', 'ownerPhone', 'ownerUpiId', 'updatedAt']);

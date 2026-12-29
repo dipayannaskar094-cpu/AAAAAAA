@@ -7,6 +7,7 @@ import com.example.data.AdminConfig
 import com.example.data.AppSettings
 import com.example.data.AuditLog
 import com.example.data.BillingCycle
+import com.example.data.CoAdmin
 import com.example.data.Expense
 import com.example.data.NotificationItem
 import com.example.data.PaymentMethod
@@ -33,6 +34,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -74,6 +76,7 @@ class RamBhavanViewModel(
     val adminUid: String,
     val adminEmail: String,
     val adminDisplayName: String,
+    val isPrimaryOwner: Boolean = adminEmail.equals(AdminConfig.AUTHORIZED_EMAIL, ignoreCase = true),
 ) : ViewModel() {
 
     private val _selectedMonth = MutableStateFlow(Formatters.currentMonthKey())
@@ -110,6 +113,9 @@ class RamBhavanViewModel(
     val notificationsState: StateFlow<UiState<List<NotificationItem>>> = repository.observeNotifications().toUiState("notifications")
     val auditLogsState: StateFlow<UiState<List<AuditLog>>> = repository.observeAuditLogs().toUiState("audit_logs")
     val settingsState: StateFlow<UiState<AppSettings?>> = repository.observeSettings().toUiState("settings")
+    val coAdminsState: StateFlow<UiState<List<CoAdmin>>> =
+        if (isPrimaryOwner) repository.observeCoAdmins().toUiState("co_admins")
+        else flowOf<List<CoAdmin>>(emptyList()).toUiState("co_admins")
 
     val allExpenseCategories: StateFlow<List<String>> = settingsState
         .map { state ->
@@ -489,6 +495,36 @@ class RamBhavanViewModel(
                 onComplete(true)
             }.onFailure {
                 _messages.tryEmit(it.message ?: "Could not save settings.")
+                onComplete(false)
+            }
+        }
+    }
+
+    fun addCoAdmin(email: String, displayName: String, onComplete: (Boolean) -> Unit = {}) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = repository.addCoAdmin(email, displayName)
+            _isBusy.value = false
+            res.onSuccess {
+                _messages.tryEmit("Co-admin added: ${email.trim().lowercase()}")
+                onComplete(true)
+            }.onFailure {
+                _messages.tryEmit(it.message ?: "Could not add co-admin.")
+                onComplete(false)
+            }
+        }
+    }
+
+    fun removeCoAdmin(coAdmin: CoAdmin, onComplete: (Boolean) -> Unit = {}) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = repository.removeCoAdmin(coAdmin)
+            _isBusy.value = false
+            res.onSuccess {
+                _messages.tryEmit("Removed co-admin: ${coAdmin.email}")
+                onComplete(true)
+            }.onFailure {
+                _messages.tryEmit(it.message ?: "Could not remove co-admin.")
                 onComplete(false)
             }
         }
