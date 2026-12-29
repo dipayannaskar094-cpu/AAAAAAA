@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   build-and-release:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout repository
@@ -28,14 +28,59 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Accept Android SDK licenses & install required platform
+      - name: Set up Android SDK & install required components
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager "platform-tools" "build-tools;36.0.0" || true
-          sdkmanager "platforms;android-37" || sdkmanager "platforms;android-36" || true
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          mkdir -p "$SDK_ROOT"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+
+          # Use pre-installed sdkmanager when available; otherwise download official Google command-line tools.
+          SDKMANAGER=""
+          for candidate in \
+            "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" \
+            "$SDK_ROOT/cmdline-tools/"*/bin/sdkmanager \
+            "$(command -v sdkmanager || true)"; do
+            if [ -n "$candidate" ] && [ -x "$candidate" ]; then
+              SDKMANAGER="$candidate"
+              break
+            fi
+          done
+
+          if [ -z "$SDKMANAGER" ]; then
+            echo "sdkmanager not found; installing official Android command-line tools..."
+            mkdir -p "$SDK_ROOT/cmdline-tools"
+            TMP_ZIP="/tmp/commandlinetools.zip"
+            curl -fsSL "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip" -o "$TMP_ZIP"
+            rm -rf "$SDK_ROOT/cmdline-tools/tmp_extract" "$SDK_ROOT/cmdline-tools/latest"
+            mkdir -p "$SDK_ROOT/cmdline-tools/tmp_extract"
+            unzip -q "$TMP_ZIP" -d "$SDK_ROOT/cmdline-tools/tmp_extract"
+            mv "$SDK_ROOT/cmdline-tools/tmp_extract/cmdline-tools" "$SDK_ROOT/cmdline-tools/latest"
+            rm -rf "$SDK_ROOT/cmdline-tools/tmp_extract" "$TMP_ZIP"
+            SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          fi
+
+          echo "Using sdkmanager: $SDKMANAGER"
+          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
+          echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null || true
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platform-tools" "build-tools;36.0.0"
+
+          # Install API 37 platform (handles both android-37.0 and android-37 naming conventions)
+          if ! "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-37.0"; then
+            "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-37" || "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-36"
+          fi
+
+          if [ -d "$SDK_ROOT/platforms/android-37.0" ] && [ ! -e "$SDK_ROOT/platforms/android-37" ]; then
+            ln -s "$SDK_ROOT/platforms/android-37.0" "$SDK_ROOT/platforms/android-37"
+          fi
+          if [ -d "$SDK_ROOT/platforms/android-37" ] && [ ! -e "$SDK_ROOT/platforms/android-37.0" ]; then
+            ln -s "$SDK_ROOT/platforms/android-37" "$SDK_ROOT/platforms/android-37.0"
+          fi
+
+          ls -la "$SDK_ROOT/platforms"
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -71,6 +116,7 @@ jobs:
 
       - name: Decode release keystore & build signed Release APK
         if: steps.signing.outputs.mode == 'release'
+        id: build_release
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
@@ -85,10 +131,10 @@ jobs:
           echo "apk_path=$APK" >> "$GITHUB_OUTPUT"
           echo "apk_name=app-release.apk" >> "$GITHUB_OUTPUT"
           echo "apk_size=$SIZE" >> "$GITHUB_OUTPUT"
-        id: build_release
 
       - name: Build Debug-Signed APK (fallback when release secrets are absent)
         if: steps.signing.outputs.mode == 'debug'
+        id: build_debug
         run: |
           if [ -f debug.keystore.base64 ]; then
             base64 -d debug.keystore.base64 > debug.keystore
@@ -101,7 +147,6 @@ jobs:
           echo "apk_path=ram-bhavan-v1.0-debug.apk" >> "$GITHUB_OUTPUT"
           echo "apk_name=ram-bhavan-v1.0-debug.apk" >> "$GITHUB_OUTPUT"
           echo "apk_size=$SIZE" >> "$GITHUB_OUTPUT"
-        id: build_debug
 
       - name: Clean up temporary keystores
         if: always()
