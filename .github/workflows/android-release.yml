@@ -36,7 +36,6 @@ jobs:
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
 
-          # Use pre-installed sdkmanager when available; otherwise download official Google command-line tools.
           SDKMANAGER=""
           for candidate in \
             "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" \
@@ -68,7 +67,6 @@ jobs:
           yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null || true
           "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platform-tools" "build-tools;36.0.0"
 
-          # Install API 37 platform (handles both android-37.0 and android-37 naming conventions)
           if ! "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-37.0"; then
             "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-37" || "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-36"
           fi
@@ -82,11 +80,22 @@ jobs:
 
           ls -la "$SDK_ROOT/platforms"
 
-      - name: Setup Gradle
+      - name: Setup Gradle 9.3.1
         uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.3.1"
 
-      - name: Ensure gradlew is executable
-        run: chmod +x ./gradlew
+      - name: Select Gradle command
+        id: gradle_cmd
+        run: |
+          if [ -f ./gradlew ] && [ -f ./gradle/wrapper/gradle-wrapper.jar ]; then
+            chmod +x ./gradlew
+            echo "cmd=./gradlew" >> "$GITHUB_OUTPUT"
+            echo "Using repository gradlew wrapper"
+          else
+            echo "cmd=gradle" >> "$GITHUB_OUTPUT"
+            echo "gradlew or gradle-wrapper.jar not found in repo; using Gradle 9.3.1 from setup-gradle"
+          fi
 
       - name: Restore google-services.json from secret if missing
         env:
@@ -111,8 +120,21 @@ jobs:
             echo "::warning::Release signing secrets (KEYSTORE_BASE64, STORE_PASSWORD, KEY_PASSWORD) are not set. Building debug-signed APK instead (NOT Play Store release-signed)."
           fi
 
+      - name: Ensure debug keystore exists for Gradle debug signingConfig
+        run: |
+          if [ -f debug.keystore.base64 ]; then
+            base64 -d debug.keystore.base64 > debug.keystore
+            echo "Restored debug.keystore from debug.keystore.base64"
+          elif [ ! -f debug.keystore ]; then
+            keytool -genkeypair -v -keystore debug.keystore \
+              -storepass android -alias androiddebugkey -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+            echo "::warning::Generated a temporary debug keystore. Add its SHA-1 to Firebase Console if Google Sign-In is needed."
+          fi
+
       - name: Run unit tests
-        run: ./gradlew :app:testDebugUnitTest --stacktrace
+        run: ${{ steps.gradle_cmd.outputs.cmd }} :app:testDebugUnitTest --stacktrace
 
       - name: Decode release keystore & build signed Release APK
         if: steps.signing.outputs.mode == 'release'
@@ -124,7 +146,7 @@ jobs:
           KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
         run: |
           echo "$KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_PATH"
-          ./gradlew :app:assembleRelease --stacktrace
+          ${{ steps.gradle_cmd.outputs.cmd }} :app:assembleRelease --stacktrace
           APK="app/build/outputs/apk/release/app-release.apk"
           test -s "$APK"
           SIZE=$(du -h "$APK" | cut -f1)
@@ -136,10 +158,7 @@ jobs:
         if: steps.signing.outputs.mode == 'debug'
         id: build_debug
         run: |
-          if [ -f debug.keystore.base64 ]; then
-            base64 -d debug.keystore.base64 > debug.keystore
-          fi
-          ./gradlew :app:assembleDebug --stacktrace
+          ${{ steps.gradle_cmd.outputs.cmd }} :app:assembleDebug --stacktrace
           RAW_APK="app/build/outputs/apk/debug/app-debug.apk"
           test -s "$RAW_APK"
           cp "$RAW_APK" ram-bhavan-v1.0-debug.apk
