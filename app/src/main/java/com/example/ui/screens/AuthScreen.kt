@@ -67,6 +67,7 @@ import com.example.ui.theme.RamBhavanTheme
 fun AuthScreen(
     onAuthSuccess: () -> Unit,
     initialError: String? = null,
+    isVerifying: Boolean = false,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -76,8 +77,16 @@ fun AuthScreen(
     var isCheckingAuto by remember { mutableStateOf(true) }
     var errorMessage by remember { mutableStateOf(initialError) }
 
+    LaunchedEffect(initialError) {
+        if (initialError != null) {
+            errorMessage = initialError
+            isLoading = false
+            isCheckingAuto = false
+        }
+    }
+
     LaunchedEffect(Unit) {
-        if (initialError == null) {
+        if (initialError == null && !isVerifying) {
             attemptAutoSignIn(
                 context = context,
                 credentialManager = credentialManager,
@@ -292,7 +301,7 @@ fun AuthScreen(
                             },
                         )
                     },
-                    enabled = !isLoading && !isCheckingAuto,
+                    enabled = !isLoading && !isCheckingAuto && !isVerifying,
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.primary,
@@ -303,14 +312,20 @@ fun AuthScreen(
                         .height(54.dp)
                         .testTag("google_sign_in_button"),
                 ) {
-                    if (isLoading || isCheckingAuto) {
+                    if (isLoading || isCheckingAuto || isVerifying) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(22.dp),
                             color = Color.White,
                             strokeWidth = 2.dp,
                         )
                         Spacer(modifier = Modifier.width(12.dp))
-                        Text(if (isCheckingAuto) "Checking session…" else "Signing in…")
+                        Text(
+                            when {
+                                isVerifying -> "Verifying access…"
+                                isCheckingAuto -> "Checking session…"
+                                else -> "Signing in…"
+                            }
+                        )
                     } else {
                         Icon(Icons.Filled.VerifiedUser, contentDescription = null, modifier = Modifier.size(20.dp))
                         Spacer(modifier = Modifier.width(10.dp))

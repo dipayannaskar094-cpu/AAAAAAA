@@ -55,7 +55,17 @@ fun isValidEmailFormat(email: String): Boolean {
 }
 
 suspend fun resolveAdminRole(context: Context, user: FirebaseUser?): AdminRole {
-    if (user == null || !user.isEmailVerified) return AdminRole.NONE
+    if (user == null) return AdminRole.NONE
+    if (!user.isEmailVerified) {
+        try {
+            user.reload().await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(AUTH_TAG, "Failed to reload Firebase user verification state: ${e.message}")
+        }
+    }
+    if (!user.isEmailVerified) return AdminRole.NONE
     val email = user.email?.let(::normalizeEmail) ?: return AdminRole.NONE
     if (isPrimaryAdminEmail(email)) return AdminRole.PRIMARY_OWNER
     return try {
@@ -218,13 +228,15 @@ fun onGoogleSignInClicked(
         } catch (e: GetCredentialCancellationException) {
             Log.w(AUTH_TAG, "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
             val msg = e.message.orEmpty()
-            val isExplicitUserDismiss = msg.isBlank() ||
+            val isExplicitUserDismiss =
                 msg.contains("cancelled by the user", ignoreCase = true) ||
                 msg.contains("canceled by the user", ignoreCase = true) ||
                 msg.contains("user cancel", ignoreCase = true) ||
                 msg.contains("dismissed", ignoreCase = true)
             if (isExplicitUserDismiss) {
                 onAuthCancelled()
+            } else if (msg.isBlank()) {
+                onAuthError("Sign-in did not complete. Please try again. If it keeps returning here, verify this APK's SHA-1 fingerprint is added in Firebase Console.")
             } else {
                 onAuthError("Google Sign-In error: $msg\n\nIf this APK was built on GitHub Actions, add its SHA-1 fingerprint in Firebase Console → Project Settings → Android app.")
             }

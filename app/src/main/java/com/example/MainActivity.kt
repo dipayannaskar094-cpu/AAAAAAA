@@ -139,18 +139,23 @@ class MainActivity : ComponentActivity() {
 private fun AppRoot() {
     val context = LocalContext.current
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+    var verifiedUid by remember { mutableStateOf<String?>(null) }
     var verifiedRole by remember { mutableStateOf(AdminRole.NONE) }
     var isVerifyingRole by remember { mutableStateOf(Firebase.auth.currentUser != null) }
     var authError by remember { mutableStateOf<String?>(null) }
+    var verifyNonce by remember { mutableStateOf(0) }
 
     DisposableEffect(Unit) {
         val listener = FirebaseAuth.AuthStateListener { auth ->
             val user = auth.currentUser
             currentUser = user
             if (user == null) {
+                verifiedUid = null
                 verifiedRole = AdminRole.NONE
                 isVerifyingRole = false
-            } else {
+            } else if (user.uid != verifiedUid) {
+                // Only enter verifying state when the signed-in UID actually changed
+                verifiedRole = AdminRole.NONE
                 isVerifyingRole = true
             }
         }
@@ -158,23 +163,35 @@ private fun AppRoot() {
         onDispose { Firebase.auth.removeAuthStateListener(listener) }
     }
 
-    LaunchedEffect(currentUser?.uid) {
+    LaunchedEffect(currentUser?.uid, verifyNonce) {
         val user = currentUser
         if (user == null) {
+            verifiedUid = null
             verifiedRole = AdminRole.NONE
+            isVerifyingRole = false
+            return@LaunchedEffect
+        }
+        if (user.uid == verifiedUid && verifiedRole != AdminRole.NONE) {
             isVerifyingRole = false
             return@LaunchedEffect
         }
         isVerifyingRole = true
         val role = resolveAdminRole(context, user)
         if (role == AdminRole.NONE) {
-            authError = "Access denied for ${user.email ?: "this account"}. Ask the owner (${AdminConfig.AUTHORIZED_EMAIL}) to add your email as a Co-Admin."
+            val badEmail = user.email ?: "this account"
+            authError = if (!user.isEmailVerified) {
+                "Access denied for $badEmail: Google email is not verified."
+            } else {
+                "Access denied for $badEmail. Ask the owner (${AdminConfig.AUTHORIZED_EMAIL}) to add your email as a Co-Admin."
+            }
+            verifiedUid = null
             verifiedRole = AdminRole.NONE
             isVerifyingRole = false
             Firebase.auth.signOut()
             currentUser = null
         } else {
             authError = null
+            verifiedUid = user.uid
             verifiedRole = role
             isVerifyingRole = false
         }
@@ -185,9 +202,12 @@ private fun AppRoot() {
         AuthScreen(
             onAuthSuccess = {
                 authError = null
-                currentUser = Firebase.auth.currentUser
+                val latest = Firebase.auth.currentUser
+                currentUser = latest
+                verifyNonce++
             },
             initialError = authError,
+            isVerifying = user != null && isVerifyingRole,
         )
     } else {
         key(user.uid) {
