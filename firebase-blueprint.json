@@ -1,0 +1,206 @@
+{
+  "entities": {
+    "Admin": {
+      "title": "Admin",
+      "description": "Authorized single property owner account.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "email": { "type": "string" },
+        "displayName": { "type": "string" },
+        "propertyName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()" }
+      },
+      "required": ["uid", "email", "displayName", "propertyName", "createdAt", "updatedAt"]
+    },
+    "Property": {
+      "title": "Property",
+      "description": "Building metadata for Ram Bhavan.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "bengaliName": { "type": "string" },
+        "address": { "type": "string" },
+        "totalFloors": { "type": "integer" },
+        "ownerName": { "type": "string" },
+        "phone": { "type": "string" },
+        "upiId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "bengaliName", "address", "totalFloors", "ownerName", "createdAt", "updatedAt"]
+    },
+    "Room": {
+      "title": "Room",
+      "description": "Individual rental unit in Ram Bhavan.",
+      "type": "object",
+      "properties": {
+        "roomNumber": { "type": "string" },
+        "floor": { "type": "integer" },
+        "monthlyRent": { "type": "number" },
+        "occupancyStatus": { "type": "string", "enum": ["OCCUPIED", "VACANT", "MAINTENANCE"] },
+        "currentTenantId": { "type": "string" },
+        "currentTenantName": { "type": "string" },
+        "notes": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["roomNumber", "floor", "monthlyRent", "occupancyStatus", "createdAt", "updatedAt"]
+    },
+    "Tenant": {
+      "title": "Tenant",
+      "description": "Tenant profile with masked Aadhaar (last 4 digits only) and rent billing cycle.",
+      "type": "object",
+      "properties": {
+        "fullName": { "type": "string" },
+        "phoneNumber": { "type": "string" },
+        "idType": { "type": "string" },
+        "maskedAadhaar": { "type": "string" },
+        "roomId": { "type": "string" },
+        "roomNumber": { "type": "string" },
+        "monthlyRent": { "type": "number" },
+        "securityDeposit": { "type": "number" },
+        "moveInDate": { "type": "string" },
+        "dueDay": { "type": "integer" },
+        "billingCycle": { "type": "string", "enum": ["ANNIVERSARY", "FIXED_DATE"] },
+        "status": { "type": "string", "enum": ["ACTIVE", "ARCHIVED"] },
+        "moveOutDate": { "type": "string" },
+        "notes": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["fullName", "phoneNumber", "idType", "roomId", "roomNumber", "monthlyRent", "securityDeposit", "moveInDate", "dueDay", "billingCycle", "status", "createdAt", "updatedAt"]
+    },
+    "RentObligation": {
+      "title": "RentObligation",
+      "description": "Monthly rent ledger entry tracking expected, paid, and remaining amounts.",
+      "type": "object",
+      "properties": {
+        "tenantId": { "type": "string" },
+        "tenantName": { "type": "string" },
+        "roomId": { "type": "string" },
+        "roomNumber": { "type": "string" },
+        "billingMonth": { "type": "string" },
+        "dueDate": { "type": "string" },
+        "amountDue": { "type": "number" },
+        "amountPaid": { "type": "number" },
+        "status": { "type": "string", "enum": ["PAID", "PENDING", "OVERDUE", "PARTIALLY_PAID"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["tenantId", "tenantName", "roomId", "roomNumber", "billingMonth", "dueDate", "amountDue", "amountPaid", "status", "createdAt", "updatedAt"]
+    },
+    "Payment": {
+      "title": "Payment",
+      "description": "Permanent rent payment record (non-deletable; corrections create audit entries).",
+      "type": "object",
+      "properties": {
+        "obligationId": { "type": "string" },
+        "tenantId": { "type": "string" },
+        "tenantName": { "type": "string" },
+        "roomId": { "type": "string" },
+        "roomNumber": { "type": "string" },
+        "billingMonth": { "type": "string" },
+        "amountPaid": { "type": "number" },
+        "paymentDate": { "type": "string" },
+        "paymentMethod": { "type": "string", "enum": ["CASH", "UPI", "BANK_TRANSFER", "OTHER"] },
+        "transactionRef": { "type": "string" },
+        "receiptNumber": { "type": "string" },
+        "status": { "type": "string", "enum": ["RECORDED", "CORRECTED"] },
+        "correctionNote": { "type": "string" },
+        "notes": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["obligationId", "tenantId", "tenantName", "roomId", "roomNumber", "billingMonth", "amountPaid", "paymentDate", "paymentMethod", "receiptNumber", "status", "createdAt", "updatedAt"]
+    },
+    "Expense": {
+      "title": "Expense",
+      "description": "Building expense record.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "category": { "type": "string" },
+        "amount": { "type": "number" },
+        "date": { "type": "string" },
+        "monthKey": { "type": "string" },
+        "propertyName": { "type": "string" },
+        "roomNumber": { "type": "string" },
+        "paymentMethod": { "type": "string", "enum": ["CASH", "UPI", "BANK_TRANSFER", "OTHER"] },
+        "vendorName": { "type": "string" },
+        "description": { "type": "string" },
+        "receiptUri": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "category", "amount", "date", "monthKey", "propertyName", "paymentMethod", "createdAt", "updatedAt"]
+    },
+    "NotificationItem": {
+      "title": "NotificationItem",
+      "description": "In-app notification entry for rent, payment, and expense events.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "message": { "type": "string" },
+        "type": { "type": "string", "enum": ["UPCOMING_DUE", "OVERDUE", "MULTI_OVERDUE", "PAYMENT_RECEIVED", "NEW_EXPENSE", "SYSTEM"] },
+        "relatedId": { "type": "string" },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "message", "type", "read", "createdAt", "updatedAt"]
+    },
+    "Settings": {
+      "title": "Settings",
+      "description": "Application preferences and custom expense categories.",
+      "type": "object",
+      "properties": {
+        "defaultBillingCycle": { "type": "string", "enum": ["ANNIVERSARY", "FIXED_DATE"] },
+        "defaultDueDay": { "type": "integer" },
+        "customCategories": { "type": "array" },
+        "reminderDaysBefore": { "type": "integer" },
+        "autoRemindersEnabled": { "type": "boolean" },
+        "paymentAlertsEnabled": { "type": "boolean" },
+        "overdueAlertsEnabled": { "type": "boolean" },
+        "expenseAlertsEnabled": { "type": "boolean" },
+        "currencySymbol": { "type": "string" },
+        "timezone": { "type": "string" },
+        "propertyName": { "type": "string" },
+        "propertyBengaliName": { "type": "string" },
+        "propertyAddress": { "type": "string" },
+        "ownerPhone": { "type": "string" },
+        "ownerUpiId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["defaultBillingCycle", "defaultDueDay", "currencySymbol", "timezone", "propertyName", "propertyBengaliName", "createdAt", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Append-only financial and administrative audit history.",
+      "type": "object",
+      "properties": {
+        "action": { "type": "string" },
+        "entityType": { "type": "string" },
+        "entityId": { "type": "string" },
+        "summary": { "type": "string" },
+        "actorEmail": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["action", "entityType", "entityId", "summary", "actorEmail", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{adminId}": { "schema": { "$ref": "#/entities/Admin" }, "description": "Authorized admin account profile." },
+    "/properties/{propertyId}": { "schema": { "$ref": "#/entities/Property" }, "description": "Building metadata." },
+    "/rooms/{roomId}": { "schema": { "$ref": "#/entities/Room" }, "description": "Rental rooms." },
+    "/tenants/{tenantId}": { "schema": { "$ref": "#/entities/Tenant" }, "description": "Active and archived tenants." },
+    "/rent_obligations/{obligationId}": { "schema": { "$ref": "#/entities/RentObligation" }, "description": "Monthly rent obligations." },
+    "/payments/{paymentId}": { "schema": { "$ref": "#/entities/Payment" }, "description": "Permanent payment ledger." },
+    "/expenses/{expenseId}": { "schema": { "$ref": "#/entities/Expense" }, "description": "Building expenses." },
+    "/notifications/{notificationId}": { "schema": { "$ref": "#/entities/NotificationItem" }, "description": "In-app notifications." },
+    "/settings/{settingId}": { "schema": { "$ref": "#/entities/Settings" }, "description": "Property & billing settings." },
+    "/audit_logs/{logId}": { "schema": { "$ref": "#/entities/AuditLog" }, "description": "Immutable financial audit log." }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Ram Bhavan",
+  "description": "Rental property management and financial accounting app for RAM BHAVAN (রাম ভবন) with single-admin Google Sign-In, Cloud Firestore, rent & overdue tracking, expenses, P&L analytics, and PDF receipts.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

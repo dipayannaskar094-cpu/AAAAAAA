@@ -1,0 +1,16 @@
+<resources>
+    <string name="app_name">Ram Bhavan</string>
+    <string name="brand_english">RAM BHAVAN</string>
+    <string name="brand_bengali">রাম ভবন</string>
+    <string name="brand_tagline">Rental Property &amp; Financial Ledger</string>
+    <string name="authorized_admin_email">dipayannaskar094@gmail.com</string>
+    <string name="sign_in_google">Sign in with Google</string>
+    <string name="sign_out">Sign Out</string>
+    <string name="nav_dashboard">Dashboard</string>
+    <string name="nav_tenants">Tenants</string>
+    <string name="nav_rooms">Rooms</string>
+    <string name="nav_rent">Rent</string>
+    <string name="nav_expenses">Expenses</string>
+    <string name="nav_reports">Reports</string>
+    <string name="currency_symbol">₹</string>
+</resources>
