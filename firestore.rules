@@ -129,7 +129,7 @@ service cloud.firestore {
       return data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 150 &&
         data.phoneNumber is string && data.phoneNumber.size() >= 6 && data.phoneNumber.size() <= 25 &&
         data.idType is string && data.idType.size() >= 1 && data.idType.size() <= 60 &&
-        (!( 'maskedAadhaar' in data ) || data.maskedAadhaar == null || (data.maskedAadhaar is string && data.maskedAadhaar.size() <= 4 && (data.maskedAadhaar.size() == 0 || data.maskedAadhaar.matches('^[0-9]{4}$')))) &&
+        (!( 'maskedAadhaar' in data ) || data.maskedAadhaar == null || (data.maskedAadhaar is string && data.maskedAadhaar.size() <= 20 && (data.maskedAadhaar.size() == 0 || data.maskedAadhaar.matches('^[a-zA-Z0-9\\- ]{4,20}$')))) &&
         data.roomId is string && data.roomId.size() <= 128 &&
         data.roomNumber is string && data.roomNumber.size() <= 30 &&
         data.monthlyRent is number && data.monthlyRent > 0 && data.monthlyRent <= 10000000 &&
@@ -219,6 +219,7 @@ service cloud.firestore {
         isOptionalString(data, 'propertyAddress', 400) &&
         isOptionalString(data, 'ownerPhone', 30) &&
         isOptionalString(data, 'ownerUpiId', 120) &&
+        (!( 'appMode' in data ) || data.appMode in ['DEMO', 'CLIENT']) &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
     }
@@ -293,7 +294,7 @@ service cloud.firestore {
         isValidRoom(incoming()) &&
         incoming().createdAt == existing().createdAt &&
         incoming().diff(existing()).affectedKeys().hasOnly(['roomNumber', 'floor', 'monthlyRent', 'occupancyStatus', 'currentTenantId', 'currentTenantName', 'notes', 'updatedAt']);
-      allow delete: if isAuthorizedAdmin() && isValidId(roomId) && existing().occupancyStatus != 'OCCUPIED';
+      allow delete: if isPrimaryAdmin() && isValidId(roomId);
     }
 
     match /tenants/{tenantId} {
@@ -307,8 +308,8 @@ service cloud.firestore {
         isValidTenant(incoming()) &&
         incoming().createdAt == existing().createdAt &&
         incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'phoneNumber', 'idType', 'maskedAadhaar', 'roomId', 'roomNumber', 'monthlyRent', 'securityDeposit', 'moveInDate', 'dueDay', 'billingCycle', 'status', 'moveOutDate', 'notes', 'updatedAt']);
-      // Preserve historical tenant records; archive instead of hard delete.
-      allow delete: if false;
+      // Only Primary Owner may permanently delete tenants; clients/co-admins cannot delete.
+      allow delete: if isPrimaryAdmin() && isValidId(tenantId);
     }
 
     match /rent_obligations/{obligationId} {
@@ -324,7 +325,7 @@ service cloud.firestore {
         incoming().billingMonth == existing().billingMonth &&
         incoming().createdAt == existing().createdAt &&
         incoming().diff(existing()).affectedKeys().hasOnly(['tenantName', 'roomId', 'roomNumber', 'dueDate', 'amountDue', 'amountPaid', 'status', 'updatedAt']);
-      allow delete: if false;
+      allow delete: if isPrimaryAdmin() && isValidId(obligationId);
     }
 
     match /payments/{paymentId} {
@@ -347,7 +348,8 @@ service cloud.firestore {
         incoming().receiptNumber == existing().receiptNumber &&
         incoming().createdAt == existing().createdAt &&
         incoming().diff(existing()).affectedKeys().hasOnly(['status', 'correctionNote', 'notes', 'transactionRef', 'paymentMethod', 'updatedAt']);
-      allow delete: if false;
+      // Only Primary Owner may delete payment records (e.g., demo cleanup or full dashboard reset); Co-Admins cannot delete payments.
+      allow delete: if isPrimaryAdmin() && isValidId(paymentId);
     }
 
     match /expenses/{expenseId} {
@@ -361,7 +363,7 @@ service cloud.firestore {
         isValidExpense(incoming()) &&
         incoming().createdAt == existing().createdAt &&
         incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'amount', 'date', 'monthKey', 'propertyName', 'roomNumber', 'paymentMethod', 'vendorName', 'description', 'receiptUri', 'updatedAt']);
-      allow delete: if isAuthorizedAdmin() && isValidId(expenseId);
+      allow delete: if isPrimaryAdmin() && isValidId(expenseId);
     }
 
     match /notifications/{notificationId} {
@@ -375,7 +377,7 @@ service cloud.firestore {
         isValidNotification(incoming()) &&
         incoming().createdAt == existing().createdAt &&
         incoming().diff(existing()).affectedKeys().hasOnly(['read', 'updatedAt']);
-      allow delete: if isAuthorizedAdmin() && isValidId(notificationId);
+      allow delete: if isPrimaryAdmin() && isValidId(notificationId);
     }
 
     match /settings/{settingId} {
@@ -383,12 +385,12 @@ service cloud.firestore {
       allow get: if isAuthorizedAdmin() && isValidId(settingId);
       allow create: if isPrimaryAdmin() && isValidId(settingId) &&
         incoming().keys().hasAll(['defaultBillingCycle', 'defaultDueDay', 'currencySymbol', 'timezone', 'propertyName', 'propertyBengaliName', 'createdAt', 'updatedAt']) &&
-        incoming().keys().hasOnly(['defaultBillingCycle', 'defaultDueDay', 'customCategories', 'reminderDaysBefore', 'autoRemindersEnabled', 'paymentAlertsEnabled', 'overdueAlertsEnabled', 'expenseAlertsEnabled', 'currencySymbol', 'timezone', 'propertyName', 'propertyBengaliName', 'propertyAddress', 'ownerPhone', 'ownerUpiId', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['defaultBillingCycle', 'defaultDueDay', 'customCategories', 'reminderDaysBefore', 'autoRemindersEnabled', 'paymentAlertsEnabled', 'overdueAlertsEnabled', 'expenseAlertsEnabled', 'currencySymbol', 'timezone', 'propertyName', 'propertyBengaliName', 'propertyAddress', 'ownerPhone', 'ownerUpiId', 'appMode', 'createdAt', 'updatedAt']) &&
         isValidSettings(incoming());
       allow update: if isPrimaryAdmin() && isValidId(settingId) &&
         isValidSettings(incoming()) &&
         incoming().createdAt == existing().createdAt &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['defaultBillingCycle', 'defaultDueDay', 'customCategories', 'reminderDaysBefore', 'autoRemindersEnabled', 'paymentAlertsEnabled', 'overdueAlertsEnabled', 'expenseAlertsEnabled', 'currencySymbol', 'timezone', 'propertyName', 'propertyBengaliName', 'propertyAddress', 'ownerPhone', 'ownerUpiId', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['defaultBillingCycle', 'defaultDueDay', 'customCategories', 'reminderDaysBefore', 'autoRemindersEnabled', 'paymentAlertsEnabled', 'overdueAlertsEnabled', 'expenseAlertsEnabled', 'currencySymbol', 'timezone', 'propertyName', 'propertyBengaliName', 'propertyAddress', 'ownerPhone', 'ownerUpiId', 'appMode', 'updatedAt']);
       allow delete: if false;
     }
 

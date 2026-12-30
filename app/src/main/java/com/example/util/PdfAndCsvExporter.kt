@@ -19,6 +19,8 @@ import android.print.PrintManager
 import androidx.core.content.FileProvider
 import com.example.data.AdminConfig
 import com.example.data.PaymentRecord
+import com.example.data.RentObligation
+import com.example.data.Tenant
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -292,6 +294,262 @@ object PdfAndCsvExporter {
         }
 
         val outFile = File(exportsDir(context), "${filePrefix}_${System.currentTimeMillis()}.pdf")
+        FileOutputStream(outFile).use { doc.writeTo(it) }
+        doc.close()
+        return outFile
+    }
+
+    /**
+     * Generates a lightweight, compact vector-only PDF of a tenant's complete record
+     * (profile, room, Aadhaar/ID, pending/overdue months, and payment history).
+     */
+    fun generateTenantFullReportPdf(
+        context: Context,
+        tenant: Tenant,
+        obligations: List<RentObligation>,
+        payments: List<PaymentRecord>,
+    ): File {
+        val doc = PdfDocument()
+        val pageWidth = 595
+        val pageHeight = 842
+        val navy = Color.rgb(13, 34, 64)
+        val gold = Color.rgb(201, 142, 0)
+        val green = Color.rgb(21, 128, 61)
+        val red = Color.rgb(185, 28, 28)
+        val soft = Color.rgb(244, 246, 250)
+        val dark = Color.rgb(15, 23, 42)
+        val slate = Color.rgb(71, 85, 105)
+        val border = Color.rgb(213, 220, 232)
+
+        val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+        val text = Paint(Paint.ANTI_ALIAS_FLAG)
+
+        val today = Formatters.todayIso()
+        val totalPaid = payments.sumOf { it.amountPaid }
+        val totalPending = obligations.sumOf { it.remainingAmount }
+        val overdueObs = obligations.filter { it.remainingAmount > 0.01 && today > it.dueDate }
+        val totalOverdue = overdueObs.sumOf { it.remainingAmount }
+
+        var pageNum = 1
+        var page = doc.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNum).create())
+        var c = page.canvas
+
+        fun drawHeader(subtitle: String) {
+            fill.color = navy
+            c.drawRect(0f, 0f, pageWidth.toFloat(), 76f, fill)
+            fill.color = gold
+            c.drawRect(0f, 72f, pageWidth.toFloat(), 76f, fill)
+            text.color = Color.WHITE
+            text.textSize = 18f
+            text.typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            c.drawText("${AdminConfig.PROPERTY_NAME} — TENANT RECORD", 32f, 34f, text)
+            text.textSize = 10.5f
+            text.typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+            c.drawText(subtitle, 32f, 54f, text)
+        }
+
+        fun drawFooter() {
+            text.color = slate
+            text.textSize = 9f
+            text.typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+            c.drawText(
+                "${AdminConfig.PROPERTY_NAME} (${AdminConfig.PROPERTY_BENGALI_NAME}) • Exported ${Formatters.displayDate(today)} • Page $pageNum",
+                32f,
+                816f,
+                text,
+            )
+        }
+
+        var y = 102f
+        fun ensureSpace(needed: Float) {
+            if (y + needed > 792f) {
+                drawFooter()
+                doc.finishPage(page)
+                pageNum++
+                page = doc.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNum).create())
+                c = page.canvas
+                drawHeader("${tenant.fullName} • Room ${tenant.roomNumber} (continued)")
+                y = 102f
+            }
+        }
+
+        drawHeader("${tenant.fullName} • Room ${tenant.roomNumber} • Status: ${tenant.statusEnum.label}")
+
+        // Summary Strip
+        fill.color = soft
+        c.drawRoundRect(RectF(32f, y - 12f, pageWidth - 32f, y + 48f), 8f, 8f, fill)
+        fill.style = Paint.Style.STROKE
+        fill.color = border
+        fill.strokeWidth = 1f
+        c.drawRoundRect(RectF(32f, y - 12f, pageWidth - 32f, y + 48f), 8f, 8f, fill)
+        fill.style = Paint.Style.FILL
+
+        val statCols = listOf(
+            Triple("TOTAL PAID", Formatters.formatInr(totalPaid), green),
+            Triple("OVERDUE DUE", Formatters.formatInr(totalOverdue), if (totalOverdue > 0.01) red else slate),
+            Triple("TOTAL PENDING", Formatters.formatInr(totalPending), dark),
+            Triple("PAYMENTS", "${payments.size}", navy),
+        )
+        val statW = (pageWidth - 64f) / 4f
+        statCols.forEachIndexed { idx, (label, value, color) ->
+            val x = 44f + idx * statW
+            text.color = slate
+            text.textSize = 9f
+            text.typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+            c.drawText(label, x, y + 8f, text)
+            text.color = color
+            text.textSize = 13.5f
+            text.typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            c.drawText(value, x, y + 32f, text)
+        }
+        y += 74f
+
+        // Profile Details
+        text.color = navy
+        text.textSize = 12f
+        text.typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        c.drawText("PROFILE DETAILS", 32f, y, text)
+        y += 14f
+
+        val profilePairs = mutableListOf(
+            "Full Name" to tenant.fullName,
+            "Phone Number" to tenant.phoneNumber,
+            "Room Number" to tenant.roomNumber,
+            "ID Type" to tenant.idType,
+            "ID / Aadhaar Number" to Formatters.formatIdNumber(tenant.idType, tenant.maskedAadhaar).ifBlank { "—" },
+            "Monthly Rent" to Formatters.formatInr(tenant.monthlyRent),
+            "Security Deposit" to Formatters.formatInr(tenant.securityDeposit),
+            "Move-in Date" to Formatters.displayDate(tenant.moveInDate),
+            "Billing Cycle" to "${tenant.billingCycleEnum.shortLabel} (Day ${tenant.dueDay})",
+        )
+        if (!tenant.moveOutDate.isNullOrBlank()) {
+            profilePairs.add("Move-out Date" to Formatters.displayDate(tenant.moveOutDate))
+        }
+        if (!tenant.notes.isNullOrBlank()) {
+            profilePairs.add("Notes" to tenant.notes.take(80))
+        }
+
+        profilePairs.forEachIndexed { idx, (k, v) ->
+            ensureSpace(22f)
+            if (idx % 2 == 0) {
+                fill.color = soft
+                c.drawRect(32f, y - 11f, pageWidth - 32f, y + 8f, fill)
+            }
+            text.color = slate
+            text.textSize = 9.5f
+            text.typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+            c.drawText(k, 40f, y + 2f, text)
+            text.color = dark
+            text.typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            c.drawText(v.take(55), 210f, y + 2f, text)
+            y += 19f
+        }
+
+        // Rent Obligations Table
+        y += 18f
+        ensureSpace(46f)
+        text.color = navy
+        text.textSize = 12f
+        text.typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        c.drawText("RENT LEDGER & PENDING MONTHS (${obligations.size})", 32f, y, text)
+        y += 16f
+
+        fill.color = navy
+        c.drawRect(32f, y - 12f, pageWidth - 32f, y + 8f, fill)
+        text.color = Color.WHITE
+        text.textSize = 9f
+        c.drawText("Month", 38f, y + 2f, text)
+        c.drawText("Due Date", 145f, y + 2f, text)
+        c.drawText("Due", 255f, y + 2f, text)
+        c.drawText("Paid", 345f, y + 2f, text)
+        c.drawText("Balance", 425f, y + 2f, text)
+        c.drawText("Status", 500f, y + 2f, text)
+        y += 20f
+
+        if (obligations.isEmpty()) {
+            text.color = slate
+            text.textSize = 9.5f
+            text.typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+            c.drawText("No rent ledger records.", 38f, y, text)
+            y += 18f
+        } else {
+            obligations.sortedBy { it.billingMonth }.forEachIndexed { idx, ob ->
+                ensureSpace(20f)
+                if (idx % 2 == 0) {
+                    fill.color = soft
+                    c.drawRect(32f, y - 11f, pageWidth - 32f, y + 7f, fill)
+                }
+                val eff = Formatters.effectiveStatus(ob.amountDue, ob.amountPaid, ob.dueDate, today)
+                text.color = dark
+                text.textSize = 9f
+                text.typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+                c.drawText(Formatters.monthLabel(ob.billingMonth), 38f, y + 1f, text)
+                c.drawText(Formatters.displayDate(ob.dueDate), 145f, y + 1f, text)
+                c.drawText(Formatters.formatInr(ob.amountDue), 255f, y + 1f, text)
+                c.drawText(Formatters.formatInr(ob.amountPaid), 345f, y + 1f, text)
+                c.drawText(Formatters.formatInr(ob.remainingAmount), 425f, y + 1f, text)
+                text.typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                text.color = when (eff) {
+                    com.example.data.RentStatus.PAID -> green
+                    com.example.data.RentStatus.OVERDUE -> red
+                    else -> navy
+                }
+                c.drawText(eff.label.take(10), 500f, y + 1f, text)
+                y += 18f
+            }
+        }
+
+        // Payment History Table
+        y += 18f
+        ensureSpace(46f)
+        text.color = navy
+        text.textSize = 12f
+        text.typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        c.drawText("PAYMENT HISTORY (${payments.size})", 32f, y, text)
+        y += 16f
+
+        fill.color = navy
+        c.drawRect(32f, y - 12f, pageWidth - 32f, y + 8f, fill)
+        text.color = Color.WHITE
+        text.textSize = 9f
+        c.drawText("Date", 38f, y + 2f, text)
+        c.drawText("Month", 135f, y + 2f, text)
+        c.drawText("Method", 225f, y + 2f, text)
+        c.drawText("Receipt No", 305f, y + 2f, text)
+        c.drawText("Amount", 495f, y + 2f, text)
+        y += 20f
+
+        if (payments.isEmpty()) {
+            text.color = slate
+            text.textSize = 9.5f
+            text.typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+            c.drawText("No payments recorded yet.", 38f, y, text)
+        } else {
+            payments.sortedByDescending { it.paymentDate }.forEachIndexed { idx, p ->
+                ensureSpace(20f)
+                if (idx % 2 == 0) {
+                    fill.color = soft
+                    c.drawRect(32f, y - 11f, pageWidth - 32f, y + 7f, fill)
+                }
+                text.color = dark
+                text.textSize = 9f
+                text.typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+                c.drawText(Formatters.displayDate(p.paymentDate), 38f, y + 1f, text)
+                c.drawText(Formatters.monthLabel(p.billingMonth), 135f, y + 1f, text)
+                c.drawText(p.methodEnum.label, 225f, y + 1f, text)
+                c.drawText(p.receiptNumber.take(24), 305f, y + 1f, text)
+                text.color = green
+                text.typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                c.drawText(Formatters.formatInr(p.amountPaid), 495f, y + 1f, text)
+                y += 18f
+            }
+        }
+
+        drawFooter()
+        doc.finishPage(page)
+
+        val safeName = tenant.fullName.replace(Regex("[^a-zA-Z0-9]+"), "_").trim('_').take(28).ifEmpty { "Tenant" }
+        val outFile = File(exportsDir(context), "Tenant_${safeName}_Room${tenant.roomNumber}.pdf")
         FileOutputStream(outFile).use { doc.writeTo(it) }
         doc.close()
         return outFile

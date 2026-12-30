@@ -189,6 +189,7 @@ class RamBhavanRepository(
                             "timezone" to AdminConfig.TIMEZONE_ID,
                             "propertyName" to AdminConfig.PROPERTY_NAME,
                             "propertyBengaliName" to AdminConfig.PROPERTY_BENGALI_NAME,
+                            "appMode" to AppMode.CLIENT.name,
                             "createdAt" to FieldValue.serverTimestamp(),
                             "updatedAt" to FieldValue.serverTimestamp(),
                         )
@@ -361,7 +362,7 @@ class RamBhavanRepository(
     suspend fun deleteVacantRoom(room: Room): Result<Unit> {
         val path = "rooms/${room.id}"
         return try {
-            val (_, email) = requireAdmin()
+            val (_, email) = requirePrimaryOwner()
             check(room.statusEnum != RoomOccupancyStatus.OCCUPIED) {
                 "Cannot delete an occupied room. Archive or move the tenant first."
             }
@@ -378,6 +379,23 @@ class RamBhavanRepository(
         }
     }
 
+    private fun normalizeIdNumber(idType: String, raw: String): String {
+        val trimmed = raw.trim().replace(Regex("\\s+"), " ")
+        if (trimmed.isEmpty()) return ""
+        return if (idType.equals("Aadhaar", ignoreCase = true)) {
+            val digits = trimmed.filter { it.isDigit() }
+            require(digits.length == 4 || digits.length == 12) {
+                "Enter full 12-digit Aadhaar number, last 4 digits, or leave blank."
+            }
+            digits
+        } else {
+            require(trimmed.length in 4..20 && Regex("^[a-zA-Z0-9\\- ]{4,20}$").matches(trimmed)) {
+                "ID number must be 4–20 letters, digits, spaces, or hyphens."
+            }
+            trimmed
+        }
+    }
+
     // --- Tenant Management ---
     suspend fun addTenantAndAssignRoom(
         fullName: String,
@@ -391,6 +409,8 @@ class RamBhavanRepository(
         dueDay: Long,
         billingCycle: BillingCycle,
         notes: String?,
+        openingPendingMonths: Int = 0,
+        openingPendingAmountPerMonth: Double? = null,
     ): Result<String> {
         var path = "tenants"
         return try {
@@ -400,10 +420,11 @@ class RamBhavanRepository(
             require(monthlyRent > 0.0) { "Monthly rent must be greater than ₹0." }
             require(securityDeposit >= 0.0) { "Security deposit cannot be negative." }
             require(Formatters.isValidIsoDate(moveInDate)) { "Move-in date must be YYYY-MM-DD." }
-            val cleanAadhaar = maskedAadhaar.filter { it.isDigit() }
-            require(cleanAadhaar.isEmpty() || cleanAadhaar.length == 4) {
-                "Enter only the last 4 digits of Aadhaar (or leave blank)."
+            require(openingPendingMonths in 0..24) { "Previous pending months must be between 0 and 24." }
+            if (openingPendingAmountPerMonth != null) {
+                require(openingPendingAmountPerMonth >= 0.0) { "Pending rent per month cannot be negative." }
             }
+            val cleanIdNumber = normalizeIdNumber(idType, maskedAadhaar)
             check(room.statusEnum == RoomOccupancyStatus.VACANT && room.currentTenantId.isNullOrBlank()) {
                 "Room ${room.roomNumber} is already assigned. Choose a vacant room to avoid duplicate assignment."
             }
@@ -412,11 +433,34 @@ class RamBhavanRepository(
             val roomRef = db.collection("rooms").document(room.id)
             path = tenantRef.path
 
-            val moveInMonth = moveInDate.substring(0, 7)
-            val obligationId = "${tenantRef.id}_$moveInMonth"
-            val obRef = db.collection("rent_obligations").document(obligationId)
-            val dueDate = Formatters.computeDueDate(moveInMonth, billingCycle, moveInDate, dueDay.toInt())
-            val initStatus = Formatters.effectiveStatus(monthlyRent, 0.0, dueDate)
+            val today = Formatters.todayIso()
+            val yesterday = Formatters.isoToEpochMillis(today)
+                ?.let { Formatters.epochMillisToIso(it - 86_400_000L) }
+                ?: today
+
+            // First rent due date is 1 full month after entry so new tenants are never immediately overdue
+            val (firstMonth, firstDueDate) = Formatters.computeFirstDueDate(
+                moveInDate = moveInDate,
+                billingCycle = billingCycle,
+                fixedDueDay = dueDay.toInt(),
+            )
+            val initStatus = Formatters.effectiveStatus(monthlyRent, 0.0, firstDueDate, today)
+
+            // Build opening arrears obligations for existing tenants who already owe previous months
+            val arrearAmount = openingPendingAmountPerMonth?.takeIf { it > 0.0 } ?: monthlyRent
+            val openingArrearsEntries = if (openingPendingMonths > 0) {
+                val monthBeforeFirst = Formatters.shiftMonth(firstMonth, -1)
+                val currentMonth = Formatters.currentMonthKey()
+                val anchorMonth = if (currentMonth < monthBeforeFirst) currentMonth else monthBeforeFirst
+                (openingPendingMonths - 1 downTo 0).map { offset ->
+                    val pastMonth = Formatters.shiftMonth(anchorMonth, -offset)
+                    val computedDue = Formatters.computeDueDate(pastMonth, billingCycle, moveInDate, dueDay.toInt())
+                    val pastDueDate = if (computedDue >= today) yesterday else computedDue
+                    Triple(pastMonth, pastDueDate, Formatters.effectiveStatus(arrearAmount, 0.0, pastDueDate, today))
+                }
+            } else {
+                emptyList()
+            }
 
             db.runTransaction { tx ->
                 val freshRoom = tx.get(roomRef)
@@ -430,7 +474,7 @@ class RamBhavanRepository(
                     "fullName" to fullName.trim().take(150),
                     "phoneNumber" to phoneNumber.trim().take(25),
                     "idType" to idType.trim().take(60),
-                    "maskedAadhaar" to cleanAadhaar.ifEmpty { null },
+                    "maskedAadhaar" to cleanIdNumber.ifEmpty { null },
                     "roomId" to room.id,
                     "roomNumber" to room.roomNumber,
                     "monthlyRent" to monthlyRent,
@@ -455,6 +499,29 @@ class RamBhavanRepository(
                     )
                 )
 
+                // Save previous pending months (opening arrears)
+                openingArrearsEntries.forEach { (pastMonth, pastDueDate, pastStatus) ->
+                    val pastObRef = db.collection("rent_obligations").document("${tenantRef.id}_$pastMonth")
+                    tx.set(
+                        pastObRef,
+                        mapOf(
+                            "tenantId" to tenantRef.id,
+                            "tenantName" to fullName.trim().take(150),
+                            "roomId" to room.id,
+                            "roomNumber" to room.roomNumber,
+                            "billingMonth" to pastMonth,
+                            "dueDate" to pastDueDate,
+                            "amountDue" to arrearAmount,
+                            "amountPaid" to 0.0,
+                            "status" to pastStatus.name,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        )
+                    )
+                }
+
+                // Save upcoming first-cycle obligation (1 month after move-in)
+                val obRef = db.collection("rent_obligations").document("${tenantRef.id}_$firstMonth")
                 tx.set(
                     obRef,
                     mapOf(
@@ -462,8 +529,8 @@ class RamBhavanRepository(
                         "tenantName" to fullName.trim().take(150),
                         "roomId" to room.id,
                         "roomNumber" to room.roomNumber,
-                        "billingMonth" to moveInMonth,
-                        "dueDate" to dueDate,
+                        "billingMonth" to firstMonth,
+                        "dueDate" to firstDueDate,
                         "amountDue" to monthlyRent,
                         "amountPaid" to 0.0,
                         "status" to initStatus.name,
@@ -472,6 +539,9 @@ class RamBhavanRepository(
                     )
                 )
 
+                val arrearNote = if (openingPendingMonths > 0) {
+                    " + $openingPendingMonths opening pending mo (${Formatters.formatInr(arrearAmount * openingPendingMonths)})"
+                } else ""
                 val logRef = db.collection("audit_logs").document()
                 tx.set(
                     logRef,
@@ -479,7 +549,7 @@ class RamBhavanRepository(
                         "action" to "TENANT_ADDED",
                         "entityType" to "tenant",
                         "entityId" to tenantRef.id,
-                        "summary" to "Added ${fullName.trim()} to Room ${room.roomNumber} (${Formatters.formatInr(monthlyRent)}/mo)",
+                        "summary" to "Added ${fullName.trim()} to Room ${room.roomNumber} (${Formatters.formatInr(monthlyRent)}/mo; first due ${Formatters.displayDate(firstDueDate)}$arrearNote)",
                         "actorEmail" to email,
                         "createdAt" to FieldValue.serverTimestamp(),
                     )
@@ -515,10 +585,7 @@ class RamBhavanRepository(
             require(phoneNumber.trim().length in 6..25) { "Enter a valid phone number." }
             require(monthlyRent > 0.0) { "Monthly rent must be greater than ₹0." }
             require(Formatters.isValidIsoDate(moveInDate)) { "Move-in date must be YYYY-MM-DD." }
-            val cleanAadhaar = maskedAadhaar.filter { it.isDigit() }
-            require(cleanAadhaar.isEmpty() || cleanAadhaar.length == 4) {
-                "Enter only the last 4 digits of Aadhaar (or leave blank)."
-            }
+            val cleanAadhaar = normalizeIdNumber(idType, maskedAadhaar)
 
             val batch = db.batch()
             batch.update(
@@ -600,6 +667,62 @@ class RamBhavanRepository(
         }
     }
 
+    suspend fun deleteTenantPermanently(
+        tenant: Tenant,
+        relatedObligationIds: List<String>,
+    ): Result<Unit> {
+        val path = "tenants/${tenant.id}"
+        return try {
+            val (_, email) = requirePrimaryOwner()
+            val shouldVacateRoom = if (tenant.roomId.isNotBlank() && tenant.statusEnum == TenantStatus.ACTIVE) {
+                val roomSnap = db.collection("rooms").document(tenant.roomId).get().await()
+                roomSnap.exists() && roomSnap.getString("currentTenantId") == tenant.id
+            } else {
+                false
+            }
+
+            // Delete obligations in safe chunks first (keeping immutable payments intact for audit)
+            val chunks = relatedObligationIds.distinct().filter { it.isNotBlank() }.chunked(380)
+            chunks.forEach { chunk ->
+                val obBatch = db.batch()
+                chunk.forEach { obId ->
+                    obBatch.delete(db.collection("rent_obligations").document(obId))
+                }
+                obBatch.commit().await()
+            }
+
+            val finalBatch = db.batch()
+            finalBatch.delete(db.collection("tenants").document(tenant.id))
+            if (shouldVacateRoom) {
+                finalBatch.update(
+                    db.collection("rooms").document(tenant.roomId),
+                    mapOf(
+                        "occupancyStatus" to RoomOccupancyStatus.VACANT.name,
+                        "currentTenantId" to "",
+                        "currentTenantName" to "",
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                )
+            }
+            addAuditToBatch(
+                finalBatch,
+                "TENANT_DELETED",
+                "tenant",
+                tenant.id,
+                "Permanently deleted ${tenant.fullName} (Room ${tenant.roomNumber}); removed ${relatedObligationIds.size} rent obligation(s)" +
+                    if (shouldVacateRoom) " and vacated room" else "",
+                email,
+            )
+            finalBatch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
     // --- Rent Obligations (Idempotent Monthly Generation) ---
     suspend fun ensureMonthlyObligations(
         tenants: List<Tenant>,
@@ -615,9 +738,13 @@ class RamBhavanRepository(
             var createdCount = 0
 
             activeTenants.forEach { tenant ->
-                val moveInMonth = tenant.moveInDate.take(7)
-                if (moveInMonth.length == 7 && moveInMonth <= targetMonthKey) {
-                    val months = Formatters.monthsBetweenInclusive(moveInMonth, targetMonthKey)
+                val (firstBillableMonth, _) = Formatters.computeFirstDueDate(
+                    moveInDate = tenant.moveInDate,
+                    billingCycle = tenant.billingCycleEnum,
+                    fixedDueDay = tenant.dueDay.toInt(),
+                )
+                if (firstBillableMonth.length == 7 && firstBillableMonth <= targetMonthKey) {
+                    val months = Formatters.monthsBetweenInclusive(firstBillableMonth, targetMonthKey)
                     months.forEach { m ->
                         val docId = "${tenant.id}_$m"
                         if (docId !in existingKeys && createdCount < 400) {
@@ -826,6 +953,55 @@ class RamBhavanRepository(
         }
     }
 
+    suspend fun deletePayment(payment: PaymentRecord): Result<Unit> {
+        val path = "payments/${payment.id}"
+        return try {
+            val (_, email) = requirePrimaryOwner()
+            val payRef = db.collection("payments").document(payment.id)
+            val obRef = if (payment.obligationId.isNotBlank()) {
+                db.collection("rent_obligations").document(payment.obligationId)
+            } else null
+
+            db.runTransaction { tx ->
+                val obSnap = obRef?.let { tx.get(it) }
+                if (obSnap != null && obSnap.exists()) {
+                    val currentPaid = obSnap.getDouble("amountPaid") ?: 0.0
+                    val amountDue = obSnap.getDouble("amountDue") ?: 0.0
+                    val dueDate = obSnap.getString("dueDate") ?: Formatters.todayIso()
+                    val updatedPaid = (currentPaid - payment.amountPaid).coerceAtLeast(0.0)
+                    val newStatus = Formatters.effectiveStatus(amountDue, updatedPaid, dueDate)
+                    tx.update(
+                        obRef,
+                        mapOf(
+                            "amountPaid" to updatedPaid,
+                            "status" to newStatus.name,
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        )
+                    )
+                }
+                tx.delete(payRef)
+                val logRef = db.collection("audit_logs").document()
+                tx.set(
+                    logRef,
+                    mapOf(
+                        "action" to "PAYMENT_DELETED",
+                        "entityType" to "payment",
+                        "entityId" to payment.id,
+                        "summary" to "Deleted payment ${payment.receiptNumber} (${Formatters.formatInr(payment.amountPaid)}) for ${payment.tenantName}",
+                        "actorEmail" to email,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                    )
+                )
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
     // --- Expense Management ---
     suspend fun saveExpense(
         existingExpenseId: String?,
@@ -921,7 +1097,7 @@ class RamBhavanRepository(
     suspend fun deleteExpense(expense: Expense): Result<Unit> {
         val path = "expenses/${expense.id}"
         return try {
-            val (_, email) = requireAdmin()
+            val (_, email) = requirePrimaryOwner()
             val batch = db.batch()
             batch.delete(db.collection("expenses").document(expense.id))
             addAuditToBatch(batch, "EXPENSE_DELETED", "expense", expense.id, "Deleted expense ${expense.title} (${Formatters.formatInr(expense.amount)})", email)
@@ -973,6 +1149,74 @@ class RamBhavanRepository(
         }
     }
 
+    suspend fun clearAllNotifications(ids: List<String>): Result<Unit> {
+        return try {
+            requirePrimaryOwner()
+            if (ids.isEmpty()) return Result.success(Unit)
+            ids.distinct().filter { it.isNotBlank() }.chunked(380).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { id ->
+                    batch.delete(db.collection("notifications").document(id))
+                }
+                batch.commit().await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, "notifications")
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Permanently deletes all operational dashboard records (rooms, tenants, rent obligations,
+     * payments, expenses, notifications) so the owner can reset everything to 0 / ₹0 for a
+     * clean demo or client handover. Keeps owner profile, co-admins, settings, and audit logs.
+     */
+    suspend fun resetAllDashboardData(): Result<Int> {
+        var currentCol = "rooms"
+        return try {
+            val (_, email) = requirePrimaryOwner()
+            val collections = listOf(
+                "rent_obligations",
+                "payments",
+                "tenants",
+                "rooms",
+                "expenses",
+                "notifications",
+            )
+            var totalDeleted = 0
+            for (col in collections) {
+                currentCol = col
+                val snap = db.collection(col).get().await()
+                val refs = snap.documents.map { it.reference }
+                refs.chunked(380).forEach { chunk ->
+                    val batch = db.batch()
+                    chunk.forEach { ref -> batch.delete(ref) }
+                    batch.commit().await()
+                    totalDeleted += chunk.size
+                }
+            }
+            val auditBatch = db.batch()
+            addAuditToBatch(
+                auditBatch,
+                "DASHBOARD_RESET",
+                "system",
+                "all_operational_data",
+                "Owner cleared all dashboard data ($totalDeleted records removed) for clean 0/₹0 reset",
+                email,
+            )
+            auditBatch.commit().await()
+            Result.success(totalDeleted)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, currentCol)
+            Result.failure(e)
+        }
+    }
+
     // --- Settings ---
     suspend fun updateSettings(
         defaultBillingCycle: BillingCycle,
@@ -1009,6 +1253,61 @@ class RamBhavanRepository(
                 )
             )
             addAuditToBatch(batch, "SETTINGS_UPDATED", "settings", "main", "Updated property and notification settings", email)
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateAppMode(mode: AppMode): Result<Unit> {
+        val path = "settings/main"
+        return try {
+            val (_, email) = requirePrimaryOwner()
+            val ref = db.collection("settings").document("main")
+            val snap = ref.get().await()
+            val batch = db.batch()
+            if (snap.exists()) {
+                batch.update(
+                    ref,
+                    mapOf(
+                        "appMode" to mode.name,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                )
+            } else {
+                batch.set(
+                    ref,
+                    mapOf(
+                        "defaultBillingCycle" to BillingCycle.FIXED_DATE.name,
+                        "defaultDueDay" to 5L,
+                        "customCategories" to emptyList<String>(),
+                        "reminderDaysBefore" to 3L,
+                        "autoRemindersEnabled" to true,
+                        "paymentAlertsEnabled" to true,
+                        "overdueAlertsEnabled" to true,
+                        "expenseAlertsEnabled" to true,
+                        "currencySymbol" to AdminConfig.CURRENCY_SYMBOL,
+                        "timezone" to AdminConfig.TIMEZONE_ID,
+                        "propertyName" to AdminConfig.PROPERTY_NAME,
+                        "propertyBengaliName" to AdminConfig.PROPERTY_BENGALI_NAME,
+                        "appMode" to mode.name,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                )
+            }
+            addAuditToBatch(
+                batch,
+                "APP_MODE_CHANGED",
+                "settings",
+                "main",
+                "Primary owner switched app mode to ${mode.label} (${mode.name})",
+                email,
+            )
             batch.commit().await()
             Result.success(Unit)
         } catch (e: CancellationException) {

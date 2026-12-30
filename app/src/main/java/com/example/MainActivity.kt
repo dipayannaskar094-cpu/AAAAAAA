@@ -85,6 +85,7 @@ import com.example.auth.AdminRole
 import com.example.auth.resolveAdminRole
 import com.example.auth.signOut
 import com.example.data.AdminConfig
+import com.example.data.AppMode
 import com.example.data.CoAdmin
 import com.example.data.PaymentRecord
 import com.example.data.RamBhavanRepository
@@ -253,6 +254,8 @@ private fun RamBhavanMainApp(
     )
 
     val selectedMonth by vm.selectedMonth.collectAsStateWithLifecycle()
+    val appMode by vm.appMode.collectAsStateWithLifecycle()
+    val demoZeroMode by vm.demoZeroMode.collectAsStateWithLifecycle()
     val isBusy by vm.isBusy.collectAsStateWithLifecycle()
     val dashboardState by vm.dashboardState.collectAsStateWithLifecycle()
     val roomsState by vm.roomsState.collectAsStateWithLifecycle()
@@ -288,9 +291,18 @@ private fun RamBhavanMainApp(
     }
 
     val notifications = (notificationsState as? UiState.Success)?.data ?: emptyList()
-    val unreadCount = notifications.count { !it.read }
+    val unreadCount = if (demoZeroMode) 0 else notifications.count { !it.read }
     val settings = (settingsState as? UiState.Success)?.data
     val roomsList = (roomsState as? UiState.Success)?.data ?: emptyList()
+    val tenantsList = (tenantsState as? UiState.Success)?.data ?: emptyList()
+    val obligationsList = (obligationsState as? UiState.Success)?.data ?: emptyList()
+    val paymentsList = (paymentsState as? UiState.Success)?.data ?: emptyList()
+    val expensesList = (expensesState as? UiState.Success)?.data ?: emptyList()
+    val totalLiveRecords = roomsList.size + tenantsList.size + obligationsList.size +
+        paymentsList.size + expensesList.size + notifications.size
+    val liveCountsSummary = "${roomsList.size} rooms, ${tenantsList.size} tenants, " +
+        "${obligationsList.size} dues, ${paymentsList.size} payments, " +
+        "${expensesList.size} expenses, ${notifications.size} alerts"
     val auditLogs = (auditLogsState as? UiState.Success)?.data ?: emptyList()
     val coAdmins = (coAdminsState as? UiState.Success)?.data ?: emptyList<CoAdmin>()
 
@@ -412,6 +424,9 @@ private fun RamBhavanMainApp(
                                 currentTab = AppTab.EXPENSES
                             },
                             onQuickViewReports = { currentTab = AppTab.REPORTS },
+                            appMode = appMode,
+                            isPrimaryOwner = isPrimaryOwner,
+                            onSwitchToClientMode = { vm.setAppMode(AppMode.CLIENT) },
                         )
 
                         AppTab.TENANTS -> TenantsScreen(
@@ -425,13 +440,18 @@ private fun RamBhavanMainApp(
                                 triggerAddTenant = false
                                 preselectedRoomForTenant = null
                             },
-                            onAddTenant = { name, phone, idType, aadhaar, room, rent, dep, moveIn, dueDay, cycle, notes, cb ->
-                                vm.addTenant(name, phone, idType, aadhaar, room, rent, dep, moveIn, dueDay, cycle, notes, cb)
+                            onAddTenant = { name, phone, idType, aadhaar, room, rent, dep, moveIn, dueDay, cycle, notes, arrearsMonths, arrearsPerMonth, cb ->
+                                vm.addTenant(
+                                    name, phone, idType, aadhaar, room, rent, dep, moveIn, dueDay, cycle, notes,
+                                    arrearsMonths, arrearsPerMonth, cb,
+                                )
                             },
                             onUpdateTenant = { t, name, phone, idType, aadhaar, rent, dep, moveIn, dueDay, cycle, notes, cb ->
                                 vm.updateTenant(t, name, phone, idType, aadhaar, rent, dep, moveIn, dueDay, cycle, notes, cb)
                             },
                             onArchiveTenant = { t, moveOut, cb -> vm.archiveTenant(t, moveOut, cb) },
+                            onDeleteTenant = { t, obIds, cb -> vm.deleteTenant(t, obIds, cb) },
+                            isPrimaryOwner = isPrimaryOwner,
                         )
 
                         AppTab.ROOMS -> RoomsScreen(
@@ -447,6 +467,7 @@ private fun RamBhavanMainApp(
                                 triggerAddTenant = true
                                 currentTab = AppTab.TENANTS
                             },
+                            isPrimaryOwner = isPrimaryOwner,
                         )
 
                         AppTab.RENT -> RentScreen(
@@ -455,6 +476,7 @@ private fun RamBhavanMainApp(
                             settings = settings,
                             selectedMonth = selectedMonth,
                             ownerDisplayName = adminDisplayName,
+                            isPrimaryOwner = isPrimaryOwner,
                             onPrevMonth = { vm.shiftSelectedMonth(-1) },
                             onNextMonth = { vm.shiftSelectedMonth(1) },
                             onSyncLedger = { vm.syncMonthlyRentLedger() },
@@ -464,6 +486,7 @@ private fun RamBhavanMainApp(
                             onCorrectPayment = { pay, method, ref, corr, notes, cb ->
                                 vm.correctPayment(pay, method, ref, corr, notes, cb)
                             },
+                            onDeletePayment = { pay, cb -> vm.deletePayment(pay, cb) },
                         )
 
                         AppTab.EXPENSES -> ExpensesScreen(
@@ -479,6 +502,7 @@ private fun RamBhavanMainApp(
                                 vm.saveExpense(id, title, cat, amt, date, roomNo, method, vendor, desc, uri, cb)
                             },
                             onDeleteExpense = { exp, cb -> vm.deleteExpense(exp, cb) },
+                            isPrimaryOwner = isPrimaryOwner,
                         )
 
                         AppTab.REPORTS -> ReportsScreen(
@@ -504,6 +528,8 @@ private fun RamBhavanMainApp(
             onDismiss = { showNotifications = false },
             onMarkRead = { vm.markNotificationRead(it) },
             onMarkAllRead = { vm.markAllNotificationsRead(it) },
+            onClearAll = { vm.clearAllNotifications(it) },
+            canClear = isPrimaryOwner,
         )
     }
 
@@ -551,6 +577,11 @@ private fun RamBhavanMainApp(
                 showSettings = false
                 signOut(credentialManager, scope)
             },
+            appMode = appMode,
+            onSelectAppMode = { vm.setAppMode(it) },
+            liveCountsSummary = liveCountsSummary,
+            totalLiveRecords = totalLiveRecords,
+            onResetAllData = { cb -> vm.resetAllDashboardData(cb) },
         )
     }
 }

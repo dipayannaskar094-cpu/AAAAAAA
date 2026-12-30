@@ -116,6 +116,16 @@ enum class NotificationType(val label: String) {
     }
 }
 
+enum class AppMode(val label: String) {
+    DEMO("Demo Mode"),
+    CLIENT("Client Mode");
+
+    companion object {
+        fun fromRaw(raw: String?): AppMode =
+            entries.firstOrNull { it.name == raw } ?: CLIENT
+    }
+}
+
 @Keep
 @IgnoreExtraProperties
 data class AdminProfile(
@@ -297,9 +307,12 @@ data class AppSettings(
     val propertyAddress: String? = null,
     val ownerPhone: String? = null,
     val ownerUpiId: String? = null,
+    val appMode: String = AppMode.CLIENT.name,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
-)
+) {
+    val appModeEnum: AppMode get() = AppMode.fromRaw(appMode)
+}
 
 @Keep
 @IgnoreExtraProperties

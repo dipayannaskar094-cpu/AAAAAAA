@@ -70,6 +70,7 @@ fun RoomsScreen(
     onSaveRoom: (String?, String, Long, Double, RoomOccupancyStatus, String?, String?, String?, (Boolean) -> Unit) -> Unit,
     onDeleteVacantRoom: (Room, (Boolean) -> Unit) -> Unit,
     onAssignTenantToRoom: (Room) -> Unit,
+    isPrimaryOwner: Boolean = false,
 ) {
     var selectedFilter by remember { mutableStateOf<RoomOccupancyStatus?>(null) }
     var editingRoom by remember { mutableStateOf<Room?>(null) }
@@ -145,6 +146,7 @@ fun RoomsScreen(
                             items(filtered, key = { it.id }) { room ->
                                 RoomCard(
                                     room = room,
+                                    canDelete = isPrimaryOwner,
                                     onEdit = {
                                         editingRoom = room
                                         showForm = true
@@ -208,6 +210,7 @@ fun RoomsScreen(
 @Composable
 private fun RoomCard(
     room: Room,
+    canDelete: Boolean,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
     onAssignTenant: () -> Unit,
@@ -272,7 +275,7 @@ private fun RoomCard(
                     IconButton(onClick = onEdit) {
                         Icon(Icons.Filled.Edit, contentDescription = "Edit room", tint = MaterialTheme.colorScheme.primary)
                     }
-                    if (room.statusEnum != RoomOccupancyStatus.OCCUPIED) {
+                    if (canDelete && room.statusEnum != RoomOccupancyStatus.OCCUPIED) {
                         IconButton(onClick = onDelete) {
                             Icon(Icons.Filled.DeleteOutline, contentDescription = "Delete room", tint = s.overdue)
                         }

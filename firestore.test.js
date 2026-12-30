@@ -151,18 +151,41 @@ test("Admin can create, update, and reject occupied room deletion", async () => 
     })
   );
 
-  // Occupied room cannot be deleted
-  await assertFails(db.collection("rooms").doc("room_101").delete());
+  // Stranger cannot delete occupied room
+  await assertFails(otherUserContext().firestore().collection("rooms").doc("room_101").delete());
+
+  // Primary owner can delete occupied room during full dashboard reset
+  await assertSucceeds(db.collection("rooms").doc("room_101").delete());
 });
 
-test("Admin tenant creation enforces masked Aadhaar and forbids hard delete", async () => {
+test("Admin tenant creation supports full 12-digit Aadhaar, rejects invalid IDs, and allows permanent delete", async () => {
   const db = adminContext().firestore();
   const ts = new Date(Date.now() - 2000);
 
-  // Full 12-digit Aadhaar rejected
+  // Overlong invalid Aadhaar rejected (> 20 chars)
   await assertFails(
     db.collection("tenants").doc("t_bad").set({
       fullName: "Bad Entry",
+      phoneNumber: "9876543210",
+      idType: "Aadhaar",
+      maskedAadhaar: "1234567890123456789012345",
+      roomId: "room_101",
+      roomNumber: "101",
+      monthlyRent: 7500,
+      securityDeposit: 15000,
+      moveInDate: "2026-01-05",
+      dueDay: 5,
+      billingCycle: "ANNIVERSARY",
+      status: "ACTIVE",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Valid tenant with full 12-digit Aadhaar
+  await assertSucceeds(
+    db.collection("tenants").doc("t_001").set({
+      fullName: "Sourav Ghosh",
       phoneNumber: "9876543210",
       idType: "Aadhaar",
       maskedAadhaar: "123456789012",
@@ -179,29 +202,6 @@ test("Admin tenant creation enforces masked Aadhaar and forbids hard delete", as
     })
   );
 
-  // Valid tenant with last 4 digits
-  await assertSucceeds(
-    db.collection("tenants").doc("t_001").set({
-      fullName: "Sourav Ghosh",
-      phoneNumber: "9876543210",
-      idType: "Aadhaar",
-      maskedAadhaar: "4821",
-      roomId: "room_101",
-      roomNumber: "101",
-      monthlyRent: 7500,
-      securityDeposit: 15000,
-      moveInDate: "2026-01-05",
-      dueDay: 5,
-      billingCycle: "ANNIVERSARY",
-      status: "ACTIVE",
-      createdAt: ts,
-      updatedAt: ts,
-    })
-  );
-
-  // Hard delete blocked — must archive
-  await assertFails(db.collection("tenants").doc("t_001").delete());
-
   // Archive succeeds
   await assertSucceeds(
     db.collection("tenants").doc("t_001").update({
@@ -210,6 +210,12 @@ test("Admin tenant creation enforces masked Aadhaar and forbids hard delete", as
       updatedAt: new Date(Date.now() - 1000),
     })
   );
+
+  // Stranger cannot delete tenant
+  await assertFails(otherUserContext().firestore().collection("tenants").doc("t_001").delete());
+
+  // Authorized admin can permanently delete tenant
+  await assertSucceeds(db.collection("tenants").doc("t_001").delete());
 });
 
 test("Payments are permanent and reject amount tampering or deletion", async () => {
@@ -245,7 +251,7 @@ test("Payments are permanent and reject amount tampering or deletion", async () 
     })
   );
 
-  // Amount tampering denied
+  // Amount tampering denied for everyone
   await assertFails(
     db.collection("payments").doc("pay_001").update({
       amountPaid: 100,
@@ -253,8 +259,11 @@ test("Payments are permanent and reject amount tampering or deletion", async () 
     })
   );
 
-  // Deletion denied
-  await assertFails(db.collection("payments").doc("pay_001").delete());
+  // Stranger cannot delete payment
+  await assertFails(otherUserContext().firestore().collection("payments").doc("pay_001").delete());
+
+  // Primary owner can delete payment (demo cleanup / full dashboard reset)
+  await assertSucceeds(db.collection("payments").doc("pay_001").delete());
 });
 
 test("Expenses, notifications, settings, and immutable audit_logs", async () => {
@@ -326,6 +335,27 @@ test("Expenses, notifications, settings, and immutable audit_logs", async () => 
       propertyBengaliName: "রাম ভবন",
       createdAt: ts,
       updatedAt: ts,
+    })
+  );
+
+  // Primary owner can switch appMode between DEMO and CLIENT
+  await assertSucceeds(
+    db.collection("settings").doc("main").update({
+      appMode: "CLIENT",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertSucceeds(
+    db.collection("settings").doc("main").update({
+      appMode: "DEMO",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  // Invalid appMode rejected
+  await assertFails(
+    db.collection("settings").doc("main").update({
+      appMode: "INVALID_MODE",
+      updatedAt: new Date(Date.now() - 250),
     })
   );
 
@@ -445,7 +475,109 @@ test("Co-Admin RBAC: owner manages allowlist, co-admin manages operations only, 
     })
   );
 
-  // Owner removes co-admin -> immediate revocation
+  // Co-admin CANNOT switch appMode in settings (primary owner only)
+  await assertSucceeds(
+    ownerDb.collection("settings").doc("main").set({
+      defaultBillingCycle: "FIXED_DATE",
+      defaultDueDay: 5,
+      currencySymbol: "₹",
+      timezone: "Asia/Kolkata",
+      propertyName: "RAM BHAVAN",
+      propertyBengaliName: "রাম ভবন",
+      appMode: "CLIENT",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertFails(
+    coDb.collection("settings").doc("main").update({
+      appMode: "DEMO",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Co-admin CANNOT delete payments, rooms, tenants, rent_obligations, expenses, or notifications
+  await assertSucceeds(
+    ownerDb.collection("payments").doc("pay_owner_only").set({
+      obligationId: "t_001_2026-12",
+      tenantId: "t_001",
+      tenantName: "Sourav Ghosh",
+      roomId: "room_201",
+      roomNumber: "201",
+      billingMonth: "2026-12",
+      amountPaid: 5000,
+      paymentDate: "2026-12-05",
+      paymentMethod: "CASH",
+      receiptNumber: "RB-202612-OWN1",
+      status: "RECORDED",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(
+    coDb.collection("tenants").doc("t_co_01").set({
+      fullName: "Client Tenant",
+      phoneNumber: "9876543210",
+      idType: "Aadhaar",
+      maskedAadhaar: "123456789012",
+      roomId: "room_201",
+      roomNumber: "201",
+      monthlyRent: 8000,
+      securityDeposit: 8000,
+      moveInDate: "2026-12-01",
+      dueDay: 1,
+      billingCycle: "ANNIVERSARY",
+      status: "ACTIVE",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(
+    coDb.collection("rent_obligations").doc("t_co_01_2027-01").set({
+      tenantId: "t_co_01",
+      tenantName: "Client Tenant",
+      roomId: "room_201",
+      roomNumber: "201",
+      billingMonth: "2027-01",
+      dueDate: "2027-01-01",
+      amountDue: 8000,
+      amountPaid: 0,
+      status: "PENDING",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(
+    coDb.collection("expenses").doc("exp_co_01").set({
+      title: "Client Expense",
+      category: "Cleaning",
+      amount: 500,
+      date: "2026-12-10",
+      monthKey: "2026-12",
+      propertyName: "RAM BHAVAN",
+      paymentMethod: "CASH",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(
+    coDb.collection("notifications").doc("notif_co_01").set({
+      title: "Alert",
+      message: "Info",
+      type: "SYSTEM",
+      read: false,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertFails(coDb.collection("payments").doc("pay_owner_only").delete());
+  await assertFails(coDb.collection("rooms").doc("room_201").delete());
+  await assertFails(coDb.collection("tenants").doc("t_co_01").delete());
+  await assertFails(coDb.collection("rent_obligations").doc("t_co_01_2027-01").delete());
+  await assertFails(coDb.collection("expenses").doc("exp_co_01").delete());
+  await assertFails(coDb.collection("notifications").doc("notif_co_01").delete());
+
+  // Primary owner removes co-admin -> immediate revocation
   await assertSucceeds(ownerDb.collection("co_admins").doc(CO_EMAIL).delete());
   await assertFails(coDb.collection("rooms").get());
 });

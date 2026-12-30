@@ -22,6 +22,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Payments
@@ -33,6 +34,7 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
@@ -81,11 +83,13 @@ fun RentScreen(
     settings: AppSettings?,
     selectedMonth: String,
     ownerDisplayName: String,
+    isPrimaryOwner: Boolean = false,
     onPrevMonth: () -> Unit,
     onNextMonth: () -> Unit,
     onSyncLedger: () -> Unit,
     onRecordPayment: (RentObligation, Double, String, PaymentMethod, String?, String?, String, (PaymentRecord) -> Unit) -> Unit,
     onCorrectPayment: (PaymentRecord, PaymentMethod, String, String, String, (Boolean) -> Unit) -> Unit,
+    onDeletePayment: (PaymentRecord, (Boolean) -> Unit) -> Unit = { _, _ -> },
 ) {
     val context = LocalContext.current
     var tabIndex by remember { mutableIntStateOf(0) } // 0 = Ledger, 1 = Payment History
@@ -96,6 +100,7 @@ fun RentScreen(
 
     var collectingObligation by remember { mutableStateOf<RentObligation?>(null) }
     var correctingPayment by remember { mutableStateOf<PaymentRecord?>(null) }
+    var deletingPayment by remember { mutableStateOf<PaymentRecord?>(null) }
     var receiptToPreview by remember { mutableStateOf<PaymentRecord?>(null) }
     val today = Formatters.todayIso()
 
@@ -257,8 +262,10 @@ fun RentScreen(
                             items(filtered, key = { it.id }) { pay ->
                                 PaymentHistoryCard(
                                     payment = pay,
+                                    canDelete = isPrimaryOwner,
                                     onViewReceipt = { receiptToPreview = pay },
                                     onCorrect = { correctingPayment = pay },
+                                    onDelete = { deletingPayment = pay },
                                 )
                             }
                         }
@@ -289,6 +296,33 @@ fun RentScreen(
                 onCorrectPayment(pay, method, ref, corrNote, notes) { ok ->
                     if (ok) correctingPayment = null
                 }
+            },
+        )
+    }
+
+    deletingPayment?.let { pay ->
+        AlertDialog(
+            onDismissRequest = { deletingPayment = null },
+            title = { Text("Delete Payment ${pay.receiptNumber}?") },
+            text = {
+                Text(
+                    "Remove ${Formatters.formatInr(pay.amountPaid)} paid by ${pay.tenantName} (Room ${pay.roomNumber})? " +
+                        "The linked rent obligation balance will be updated automatically.",
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeletePayment(pay) { ok ->
+                            if (ok) deletingPayment = null
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = RamBhavanTheme.status.overdue),
+                    modifier = Modifier.testTag("confirm_delete_payment_button"),
+                ) { Text("Delete") }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletingPayment = null }) { Text("Cancel") }
             },
         )
     }
@@ -438,8 +472,10 @@ private fun MiniFigure(label: String, value: String, color: androidx.compose.ui.
 @Composable
 private fun PaymentHistoryCard(
     payment: PaymentRecord,
+    canDelete: Boolean,
     onViewReceipt: () -> Unit,
     onCorrect: () -> Unit,
+    onDelete: () -> Unit,
 ) {
     val s = RamBhavanTheme.status
     Card(
@@ -482,6 +518,14 @@ private fun PaymentHistoryCard(
             }
             IconButton(onClick = onCorrect) {
                 Icon(Icons.Filled.EditNote, contentDescription = "Controlled correction", tint = s.pending)
+            }
+            if (canDelete) {
+                IconButton(
+                    onClick = onDelete,
+                    modifier = Modifier.testTag("delete_payment_${payment.id}"),
+                ) {
+                    Icon(Icons.Filled.DeleteOutline, contentDescription = "Delete payment", tint = s.overdue)
+                }
             }
         }
     }

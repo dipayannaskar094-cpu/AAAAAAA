@@ -4,6 +4,7 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.AdminConfig
+import com.example.data.AppMode
 import com.example.data.AppSettings
 import com.example.data.AuditLog
 import com.example.data.BillingCycle
@@ -113,6 +114,12 @@ class RamBhavanViewModel(
     val notificationsState: StateFlow<UiState<List<NotificationItem>>> = repository.observeNotifications().toUiState("notifications")
     val auditLogsState: StateFlow<UiState<List<AuditLog>>> = repository.observeAuditLogs().toUiState("audit_logs")
     val settingsState: StateFlow<UiState<AppSettings?>> = repository.observeSettings().toUiState("settings")
+    val appMode: StateFlow<AppMode> = settingsState
+        .map { state -> (state as? UiState.Success)?.data?.appModeEnum ?: AppMode.CLIENT }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), AppMode.CLIENT)
+    val demoZeroMode: StateFlow<Boolean> = appMode
+        .map { it == AppMode.DEMO }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), false)
     val coAdminsState: StateFlow<UiState<List<CoAdmin>>> =
         if (isPrimaryOwner) repository.observeCoAdmins().toUiState("co_admins")
         else flowOf<List<CoAdmin>>(emptyList()).toUiState("co_admins")
@@ -129,11 +136,37 @@ class RamBhavanViewModel(
         tenantsState,
         obligationsState,
         paymentsState,
-        combine(expensesState, notificationsState, selectedMonth) { exp, notif, month ->
-            Triple(exp, notif, month)
+        combine(expensesState, notificationsState, selectedMonth, demoZeroMode) { exp, notif, month, demoZero ->
+            Pair(Pair(exp, notif), Pair(month, demoZero))
         },
-    ) { roomsS, tenantsS, obligationsS, paymentsS, triple ->
-        val (expensesS, notificationsS, monthKey) = triple
+    ) { roomsS, tenantsS, obligationsS, paymentsS, nested ->
+        val (expNotif, monthDemo) = nested
+        val (expensesS, notificationsS) = expNotif
+        val (monthKey, isDemoZero) = monthDemo
+
+        if (isDemoZero) {
+            val zeroMonth = MonthlySummary(monthKey, 0.0, 0.0, 0.0, 0.0, 0.0, 0f)
+            val zeroTrend = (-5..0).map { offset ->
+                MonthlySummary(Formatters.shiftMonth(monthKey, offset), 0.0, 0.0, 0.0, 0.0, 0.0, 0f)
+            }
+            return@combine UiState.Success(
+                DashboardMetrics(
+                    totalTenants = 0,
+                    totalRooms = 0,
+                    occupiedRooms = 0,
+                    vacantRooms = 0,
+                    maintenanceRooms = 0,
+                    selectedMonthSummary = zeroMonth,
+                    last6Months = zeroTrend,
+                    expenseByCategory = emptyList(),
+                    recentPayments = emptyList(),
+                    recentExpenses = emptyList(),
+                    overdueTenants = emptyList(),
+                    unreadNotifications = 0,
+                )
+            )
+        }
+
         val error = listOf(roomsS, tenantsS, obligationsS, paymentsS, expensesS, notificationsS)
             .filterIsInstance<UiState.Error>()
             .firstOrNull()
@@ -229,6 +262,27 @@ class RamBhavanViewModel(
         _selectedMonth.value = Formatters.shiftMonth(_selectedMonth.value, delta)
     }
 
+    fun setAppMode(mode: AppMode, onComplete: (Boolean) -> Unit = {}) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = repository.updateAppMode(mode)
+            _isBusy.value = false
+            res.onSuccess {
+                _messages.tryEmit(
+                    if (mode == AppMode.DEMO) {
+                        "Demo Mode active — dashboard shows ₹0/0 while real data stays safe."
+                    } else {
+                        "Client Mode active & locked — only ${AdminConfig.AUTHORIZED_EMAIL} can change modes or reset data."
+                    }
+                )
+                onComplete(true)
+            }.onFailure {
+                _messages.tryEmit(it.message ?: "Could not switch app mode.")
+                onComplete(false)
+            }
+        }
+    }
+
     fun syncMonthlyRentLedger() {
         val tenants = (tenantsState.value as? UiState.Success)?.data ?: return
         val obs = (obligationsState.value as? UiState.Success)?.data ?: return
@@ -303,6 +357,8 @@ class RamBhavanViewModel(
         dueDay: Long,
         billingCycle: BillingCycle,
         notes: String?,
+        openingPendingMonths: Int = 0,
+        openingPendingAmountPerMonth: Double? = null,
         onComplete: (Boolean) -> Unit = {},
     ) {
         viewModelScope.launch {
@@ -310,10 +366,12 @@ class RamBhavanViewModel(
             val res = repository.addTenantAndAssignRoom(
                 fullName, phoneNumber, idType, maskedAadhaar, room,
                 monthlyRent, securityDeposit, moveInDate, dueDay, billingCycle, notes,
+                openingPendingMonths, openingPendingAmountPerMonth,
             )
             _isBusy.value = false
             res.onSuccess {
-                _messages.tryEmit("$fullName assigned to Room ${room.roomNumber}.")
+                val extra = if (openingPendingMonths > 0) " ($openingPendingMonths pending month(s) added)" else ""
+                _messages.tryEmit("$fullName assigned to Room ${room.roomNumber}$extra.")
                 onComplete(true)
             }.onFailure {
                 _messages.tryEmit(it.message ?: "Could not add tenant.")
@@ -363,6 +421,21 @@ class RamBhavanViewModel(
                 onComplete(true)
             }.onFailure {
                 _messages.tryEmit(it.message ?: "Could not archive tenant.")
+                onComplete(false)
+            }
+        }
+    }
+
+    fun deleteTenant(tenant: Tenant, obligationIds: List<String>, onComplete: (Boolean) -> Unit = {}) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = repository.deleteTenantPermanently(tenant, obligationIds)
+            _isBusy.value = false
+            res.onSuccess {
+                _messages.tryEmit("${tenant.fullName} permanently deleted.")
+                onComplete(true)
+            }.onFailure {
+                _messages.tryEmit(it.message ?: "Could not delete tenant.")
                 onComplete(false)
             }
         }
@@ -468,6 +541,49 @@ class RamBhavanViewModel(
         viewModelScope.launch { repository.markAllNotificationsRead(ids) }
     }
 
+    fun clearAllNotifications(ids: List<String>) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = repository.clearAllNotifications(ids)
+            _isBusy.value = false
+            res.onSuccess {
+                _messages.tryEmit("All notifications cleared.")
+            }.onFailure {
+                _messages.tryEmit(it.message ?: "Could not clear notifications.")
+            }
+        }
+    }
+
+    fun deletePayment(payment: PaymentRecord, onComplete: (Boolean) -> Unit = {}) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = repository.deletePayment(payment)
+            _isBusy.value = false
+            res.onSuccess {
+                _messages.tryEmit("Payment ${payment.receiptNumber} deleted.")
+                onComplete(true)
+            }.onFailure {
+                _messages.tryEmit(it.message ?: "Could not delete payment.")
+                onComplete(false)
+            }
+        }
+    }
+
+    fun resetAllDashboardData(onComplete: (Boolean) -> Unit = {}) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = repository.resetAllDashboardData()
+            _isBusy.value = false
+            res.onSuccess { deleted ->
+                _messages.tryEmit("Dashboard reset complete! Cleared $deleted record(s). All metrics are now 0.")
+                onComplete(true)
+            }.onFailure {
+                _messages.tryEmit(it.message ?: "Could not clear dashboard data.")
+                onComplete(false)
+            }
+        }
+    }
+
     fun updateSettings(
         defaultBillingCycle: BillingCycle,
         defaultDueDay: Long,
@@ -531,6 +647,17 @@ class RamBhavanViewModel(
     }
 
     fun computePeriodSummary(monthKeys: List<String>): MonthlySummary {
+        if (demoZeroMode.value) {
+            return MonthlySummary(
+                monthKey = if (monthKeys.size == 1) monthKeys.first() else "${monthKeys.first()} to ${monthKeys.last()}",
+                expectedRent = 0.0,
+                collectedRent = 0.0,
+                outstandingRent = 0.0,
+                totalExpenses = 0.0,
+                netProfit = 0.0,
+                collectionPercent = 0f,
+            )
+        }
         val activeTenants = (tenantsState.value as? UiState.Success)?.data
             ?.filter { it.statusEnum == TenantStatus.ACTIVE } ?: emptyList()
         val obligations = (obligationsState.value as? UiState.Success)?.data ?: emptyList()

@@ -22,9 +22,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Payments
@@ -68,6 +70,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.AdminConfig
+import com.example.data.AppMode
 import com.example.data.AppSettings
 import com.example.data.AuditLog
 import com.example.data.BillingCycle
@@ -375,6 +378,8 @@ fun NotificationsDialog(
     onDismiss: () -> Unit,
     onMarkRead: (String) -> Unit,
     onMarkAllRead: (List<String>) -> Unit,
+    onClearAll: (List<String>) -> Unit = {},
+    canClear: Boolean = false,
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -382,8 +387,18 @@ fun NotificationsDialog(
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text("Notifications (${notifications.count { !it.read }})")
                 val unreadIds = notifications.filter { !it.read }.map { it.id }
-                if (unreadIds.isNotEmpty()) {
-                    TextButton(onClick = { onMarkAllRead(unreadIds) }) { Text("Mark all read") }
+                Row {
+                    if (unreadIds.isNotEmpty()) {
+                        TextButton(onClick = { onMarkAllRead(unreadIds) }) { Text("Read all") }
+                    }
+                    if (canClear && notifications.isNotEmpty()) {
+                        TextButton(
+                            onClick = { onClearAll(notifications.map { it.id }) },
+                            modifier = Modifier.testTag("clear_all_notifications_button"),
+                        ) {
+                            Text("Clear", color = RamBhavanTheme.status.overdue)
+                        }
+                    }
                 }
             }
         },
@@ -444,6 +459,11 @@ fun SettingsDialog(
     onSaveSettings: (BillingCycle, Long, List<String>, Long, Boolean, Boolean, Boolean, Boolean, String, String, String, (Boolean) -> Unit) -> Unit,
     onBackupExport: () -> Unit,
     onSignOut: () -> Unit,
+    appMode: AppMode = AppMode.CLIENT,
+    onSelectAppMode: (AppMode) -> Unit = {},
+    liveCountsSummary: String = "",
+    totalLiveRecords: Int = 0,
+    onResetAllData: ((Boolean) -> Unit) -> Unit = {},
 ) {
     var billingCycle by remember(settings) { mutableStateOf(BillingCycle.fromRaw(settings?.defaultBillingCycle)) }
     var dueDay by remember(settings) { mutableStateOf((settings?.defaultDueDay ?: 5L).toString()) }
@@ -458,12 +478,75 @@ fun SettingsDialog(
     var phone by remember(settings) { mutableStateOf(settings?.ownerPhone ?: "") }
     var upiId by remember(settings) { mutableStateOf(settings?.ownerUpiId ?: "") }
     var showAuditLogs by remember { mutableStateOf(false) }
+    var showResetConfirm by remember { mutableStateOf(false) }
 
     // Co-admin form state (Primary Owner only)
     var coAdminEmail by remember { mutableStateOf("") }
     var coAdminName by remember { mutableStateOf("") }
     var coAdminError by remember { mutableStateOf<String?>(null) }
     var pendingRemoveCoAdmin by remember { mutableStateOf<CoAdmin?>(null) }
+
+    if (showResetConfirm) {
+        AlertDialog(
+            onDismissRequest = { showResetConfirm = false },
+            icon = { Icon(Icons.Filled.DeleteForever, contentDescription = null, tint = RamBhavanTheme.status.overdue) },
+            title = { Text("Reset Entire Dashboard to 0?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "This permanently deletes all rooms, tenants, rent obligations, payments, expenses, and notifications so the entire app starts fresh at 0 / ₹0.",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    if (liveCountsSummary.isNotBlank()) {
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = RamBhavanTheme.status.overdueContainer.copy(alpha = 0.45f)),
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            Text(
+                                text = "Will delete $totalLiveRecords item(s): $liveCountsSummary.\n" +
+                                    "Owner login, co-admins, settings, and audit log stay safe.",
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(10.dp),
+                            )
+                        }
+                    }
+                    Text(
+                        "Tip: Save a CSV backup first if you want to keep these records aside.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedButton(
+                        onClick = onBackupExport,
+                        modifier = Modifier.fillMaxWidth().testTag("reset_dialog_backup_button"),
+                    ) {
+                        Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Export Backup CSV First")
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onResetAllData { ok ->
+                            if (ok) {
+                                showResetConfirm = false
+                                onDismiss()
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = RamBhavanTheme.status.overdue),
+                    modifier = Modifier.testTag("confirm_reset_dashboard_button"),
+                ) {
+                    Text("Clear All to 0")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetConfirm = false }) { Text("Cancel") }
+            },
+        )
+        return
+    }
 
     if (pendingRemoveCoAdmin != null) {
         val target = pendingRemoveCoAdmin!!
@@ -718,6 +801,120 @@ fun SettingsDialog(
                     ToggleRow("Payment Received Alerts", paymentAlerts) { paymentAlerts = it }
                     ToggleRow("Overdue Alerts", overdueAlerts) { overdueAlerts = it }
                     ToggleRow("New Expense Alerts", expenseAlerts) { expenseAlerts = it }
+                }
+
+                if (isPrimaryOwner) {
+                    val isDemo = appMode == AppMode.DEMO
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (isDemo) {
+                                RamBhavanTheme.status.pendingContainer.copy(alpha = 0.45f)
+                            } else {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+                            }
+                        ),
+                        border = BorderStroke(
+                            1.dp,
+                            if (isDemo) RamBhavanTheme.status.pending.copy(alpha = 0.55f)
+                            else MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
+                        ),
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    "App Mode (ডেমো / ক্লায়েন্ট মোড)",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Icon(
+                                    Icons.Filled.Lock,
+                                    contentDescription = "Owner locked",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                                SegmentedButton(
+                                    selected = isDemo,
+                                    onClick = { if (!isDemo) onSelectAppMode(AppMode.DEMO) },
+                                    shape = SegmentedButtonDefaults.itemShape(0, 2),
+                                    modifier = Modifier.testTag("mode_demo_button"),
+                                ) { Text("Demo (₹0)") }
+                                SegmentedButton(
+                                    selected = !isDemo,
+                                    onClick = { if (isDemo) onSelectAppMode(AppMode.CLIENT) },
+                                    shape = SegmentedButtonDefaults.itemShape(1, 2),
+                                    modifier = Modifier.testTag("mode_client_button"),
+                                ) { Text("Client (Locked)") }
+                            }
+                            Text(
+                                if (isDemo) {
+                                    "Demo Mode active: dashboard shows ₹0/0 while real data stays safe. Database reset is unlocked for you below."
+                                } else {
+                                    "Client Mode active & locked: nobody else (including co-admins or clients) can switch modes, reset data, or delete any records without signing in as ${AdminConfig.AUTHORIZED_EMAIL}."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            if (liveCountsSummary.isNotBlank()) {
+                                Text(
+                                    "Live records: $liveCountsSummary",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            if (isDemo) {
+                                OutlinedButton(
+                                    onClick = { showResetConfirm = true },
+                                    enabled = totalLiveRecords > 0,
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = RamBhavanTheme.status.overdue),
+                                    border = BorderStroke(1.dp, RamBhavanTheme.status.overdue.copy(alpha = 0.6f)),
+                                    modifier = Modifier.fillMaxWidth().testTag("reset_dashboard_data_button"),
+                                ) {
+                                    Icon(Icons.Filled.DeleteForever, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(if (totalLiveRecords > 0) "Clear All Dashboard Data (Reset to 0)" else "Dashboard Already Empty (0)")
+                                }
+                            } else {
+                                Text(
+                                    "Reset locked in Client Mode. Switch to Demo Mode to clear all records.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)),
+                        border = BorderStroke(1.dp, RamBhavanTheme.status.borderSubtle),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                Icons.Filled.Lock,
+                                contentDescription = "Locked",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                "${appMode.label.uppercase()} • Locked by Primary Owner (${AdminConfig.AUTHORIZED_EMAIL}). Deleting any records, mode switching, and database reset are restricted to the owner.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
                 }
 
                 OutlinedButton(onClick = onBackupExport, modifier = Modifier.fillMaxWidth()) {

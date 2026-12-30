@@ -88,6 +88,7 @@ fun ExpensesScreen(
     onNextMonth: () -> Unit,
     onSaveExpense: (String?, String, String, Double, String, String?, PaymentMethod, String?, String?, String?, (Boolean) -> Unit) -> Unit,
     onDeleteExpense: (Expense, (Boolean) -> Unit) -> Unit,
+    isPrimaryOwner: Boolean = false,
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf<String?>(null) }
@@ -215,6 +216,7 @@ fun ExpensesScreen(
                             items(filtered, key = { it.id }) { expense ->
                                 ExpenseCard(
                                     expense = expense,
+                                    canDelete = isPrimaryOwner,
                                     onEdit = {
                                         editingExpense = expense
                                         showForm = true
@@ -264,6 +266,7 @@ fun ExpensesScreen(
 @Composable
 private fun ExpenseCard(
     expense: Expense,
+    canDelete: Boolean,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -309,8 +312,10 @@ private fun ExpenseCard(
                         IconButton(onClick = onEdit) {
                             Icon(Icons.Filled.Edit, contentDescription = "Edit expense", tint = MaterialTheme.colorScheme.primary)
                         }
-                        IconButton(onClick = onDelete) {
-                            Icon(Icons.Filled.DeleteOutline, contentDescription = "Delete expense", tint = s.overdue)
+                        if (canDelete) {
+                            IconButton(onClick = onDelete) {
+                                Icon(Icons.Filled.DeleteOutline, contentDescription = "Delete expense", tint = s.overdue)
+                            }
                         }
                     }
                 }

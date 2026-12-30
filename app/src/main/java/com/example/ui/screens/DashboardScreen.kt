@@ -56,6 +56,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.AdminConfig
+import com.example.data.AppMode
 import com.example.data.UiState
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.LoadingView
@@ -82,15 +83,64 @@ fun DashboardScreen(
     onQuickCollectRent: () -> Unit,
     onQuickAddExpense: () -> Unit,
     onQuickViewReports: () -> Unit,
+    appMode: AppMode = AppMode.CLIENT,
+    isPrimaryOwner: Boolean = false,
+    onSwitchToClientMode: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val s = RamBhavanTheme.status
+    val demoZeroMode = appMode == AppMode.DEMO
 
     LazyColumn(
         modifier = Modifier.fillMaxWidth(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+        // Demo Zero View Banner (keeps real data untouched)
+        if (demoZeroMode) {
+            item {
+                Card(
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = s.pendingContainer),
+                    border = BorderStroke(1.dp, s.pending.copy(alpha = 0.55f)),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "DEMO MODE (₹0 / 0)",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = s.onPendingContainer,
+                            )
+                            Text(
+                                text = if (isPrimaryOwner) {
+                                    "Real data is safely kept aside. Switch to Client Mode before handing over."
+                                } else {
+                                    "Demo preview is active. Only the primary owner can switch modes."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = s.onPendingContainer,
+                            )
+                        }
+                        if (isPrimaryOwner) {
+                            androidx.compose.material3.TextButton(
+                                onClick = onSwitchToClientMode,
+                                modifier = Modifier.testTag("exit_demo_mode_button"),
+                            ) {
+                                Text("Client Mode", fontWeight = FontWeight.Bold, color = s.pending)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Brand Hero Summary Card
         item {
             Box(
@@ -127,7 +177,11 @@ fun DashboardScreen(
                             )
                         }
                         StatusBadge(
-                            label = "OWNER ADMIN",
+                            label = when {
+                                appMode == AppMode.DEMO -> "DEMO MODE"
+                                isPrimaryOwner -> "OWNER • CLIENT"
+                                else -> "CLIENT MODE"
+                            },
                             containerColor = Color.White.copy(alpha = 0.16f),
                             contentColor = Color.White,
                         )

@@ -51,4 +51,40 @@ class RentMathUnitTest {
         assertEquals(5, Formatters.overdueDays("2026-12-05", "2026-12-10"))
         assertEquals(0, Formatters.overdueDays("2026-12-20", "2026-12-10"))
     }
+
+    @Test
+    fun firstDueDateStartsOneMonthAfterMoveIn() {
+        // Anniversary cycle on Dec 29 -> first due Jan 29 (never immediately due on Dec 29)
+        assertEquals(
+            "2027-01" to "2027-01-29",
+            Formatters.computeFirstDueDate("2026-12-29", BillingCycle.ANNIVERSARY, 5),
+        )
+        // Jan 31 anniversary -> Feb 28 (2026) and Feb 29 (2024)
+        assertEquals(
+            "2026-02" to "2026-02-28",
+            Formatters.computeFirstDueDate("2026-01-31", BillingCycle.ANNIVERSARY, 5),
+        )
+        assertEquals(
+            "2024-02" to "2024-02-29",
+            Formatters.computeFirstDueDate("2024-01-31", BillingCycle.ANNIVERSARY, 5),
+        )
+        // Fixed day 5 after Dec 29 -> Jan 5 is only 7 days away (<20), so advances to Feb 5
+        assertEquals(
+            "2027-02" to "2027-02-05",
+            Formatters.computeFirstDueDate("2026-12-29", BillingCycle.FIXED_DATE, 5),
+        )
+        // Fixed day 25 after Dec 1 -> Jan 25 is 55 days away; Fixed day 5 after Dec 1 -> Jan 5 (35 days away)
+        assertEquals(
+            "2027-01" to "2027-01-05",
+            Formatters.computeFirstDueDate("2026-12-01", BillingCycle.FIXED_DATE, 5),
+        )
+    }
+
+    @Test
+    fun formatIdNumberSupportsFullAndLegacyAadhaar() {
+        assertEquals("1234 5678 9012", Formatters.formatIdNumber("Aadhaar", "123456789012"))
+        assertEquals("XXXX-XXXX-4821", Formatters.formatIdNumber("Aadhaar", "4821"))
+        assertEquals("ABCDE1234F", Formatters.formatIdNumber("PAN", "ABCDE1234F"))
+        assertEquals("", Formatters.formatIdNumber("Aadhaar", ""))
+    }
 }

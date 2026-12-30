@@ -152,6 +152,65 @@ object Formatters {
         return String.format(Locale.US, "%04d-%02d-%02d", year, month, clampedDay)
     }
 
+    /**
+     * Computes the first rent due date 1 full month after move-in so a newly added
+     * tenant is never marked overdue immediately on their entry date.
+     */
+    fun computeFirstDueDate(
+        moveInDate: String,
+        billingCycle: BillingCycle,
+        fixedDueDay: Int,
+    ): Pair<String, String> {
+        val moveInMonth = if (moveInDate.length >= 7) moveInDate.substring(0, 7) else currentMonthKey()
+        var firstMonth = shiftMonth(moveInMonth, 1)
+        var firstDueDate = computeDueDate(firstMonth, billingCycle, moveInDate, fixedDueDay)
+        // If fixed due day in next month is less than 20 days after move-in, advance one more month
+        // so the tenant gets ~1 full month before their first due date.
+        if (billingCycle == BillingCycle.FIXED_DATE && isValidIsoDate(moveInDate) && daysBetween(moveInDate, firstDueDate) < 20) {
+            firstMonth = shiftMonth(firstMonth, 1)
+            firstDueDate = computeDueDate(firstMonth, billingCycle, moveInDate, fixedDueDay)
+        }
+        return firstMonth to firstDueDate
+    }
+
+    fun formatIdNumber(idType: String, raw: String?): String {
+        val clean = raw?.trim().orEmpty()
+        if (clean.isEmpty()) return ""
+        val digits = clean.filter { it.isDigit() }
+        return if (idType.equals("Aadhaar", ignoreCase = true)) {
+            when {
+                digits.length == 12 -> "${digits.substring(0, 4)} ${digits.substring(4, 8)} ${digits.substring(8, 12)}"
+                digits.length == 4 -> "XXXX-XXXX-$digits"
+                else -> clean
+            }
+        } else clean
+    }
+
+    fun isoToEpochMillis(isoDate: String): Long? {
+        val parts = isoDate.split("-")
+        if (parts.size != 3) return null
+        val y = parts[0].toIntOrNull() ?: return null
+        val m = (parts[1].toIntOrNull() ?: return null) - 1
+        val d = parts[2].toIntOrNull() ?: return null
+        val utc = TimeZone.getTimeZone("UTC")
+        return Calendar.getInstance(utc).apply {
+            clear()
+            set(y, m, d, 0, 0, 0)
+        }.timeInMillis
+    }
+
+    fun epochMillisToIso(millis: Long): String {
+        val utc = TimeZone.getTimeZone("UTC")
+        val cal = Calendar.getInstance(utc).apply { timeInMillis = millis }
+        return String.format(
+            Locale.US,
+            "%04d-%02d-%02d",
+            cal.get(Calendar.YEAR),
+            cal.get(Calendar.MONTH) + 1,
+            cal.get(Calendar.DAY_OF_MONTH),
+        )
+    }
+
     fun daysBetween(startIso: String, endIso: String): Int {
         val s = parseCalendar(startIso) ?: return 0
         val e = parseCalendar(endIso) ?: return 0
