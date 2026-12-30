@@ -61,6 +61,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.example.data.AdminConfig
 import com.example.data.AppSettings
 import com.example.data.PaymentMethod
 import com.example.data.PaymentRecord
@@ -344,6 +345,12 @@ fun RentScreen(
                     if (!pay.correctionNote.isNullOrBlank()) {
                         Text("Correction: ${pay.correctionNote}", style = MaterialTheme.typography.bodySmall, color = RamBhavanTheme.status.pending)
                     }
+                    Text(
+                        "Property Owner: ${AdminConfig.PROPERTY_OWNER_NAME} (${AdminConfig.PROPERTY_OWNER_BENGALI_NAME})",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
                 }
             },
             confirmButton = {
@@ -353,7 +360,7 @@ fun RentScreen(
                             val file = PdfAndCsvExporter.generatePaymentReceiptPdf(
                                 context, pay,
                                 settings?.propertyAddress.orEmpty(),
-                                ownerDisplayName,
+                                ownerDisplayName.ifBlank { AdminConfig.PROPERTY_OWNER_NAME },
                                 settings?.ownerPhone.orEmpty(),
                             )
                             PdfAndCsvExporter.printPdfFile(context, file, "Receipt_${pay.receiptNumber}")
@@ -370,7 +377,7 @@ fun RentScreen(
                             val file = PdfAndCsvExporter.generatePaymentReceiptPdf(
                                 context, pay,
                                 settings?.propertyAddress.orEmpty(),
-                                ownerDisplayName,
+                                ownerDisplayName.ifBlank { AdminConfig.PROPERTY_OWNER_NAME },
                                 settings?.ownerPhone.orEmpty(),
                             )
                             PdfAndCsvExporter.shareFile(context, file, "application/pdf", "Share Rent Receipt")

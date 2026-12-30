@@ -161,7 +161,13 @@ object PdfAndCsvExporter {
         text.color = slate
         text.textSize = 11f
         text.typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
-        c.drawText(ownerName.ifBlank { AdminConfig.PROPERTY_NAME }, 40f, y + 88f, text)
+        val displayOwner = ownerName.trim().ifBlank { AdminConfig.PROPERTY_OWNER_NAME }
+        val ownerLine = if (displayOwner.equals(AdminConfig.PROPERTY_OWNER_NAME, ignoreCase = true)) {
+            "${AdminConfig.PROPERTY_OWNER_NAME} (${AdminConfig.PROPERTY_OWNER_BENGALI_NAME})"
+        } else {
+            displayOwner
+        }
+        c.drawText(ownerLine, 40f, y + 88f, text)
         if (ownerPhone.isNotBlank()) {
             c.drawText("Phone: $ownerPhone", 40f, y + 104f, text)
         }

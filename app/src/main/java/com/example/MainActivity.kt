@@ -474,7 +474,7 @@ private fun RamBhavanMainApp(
                             paymentsState = paymentsState,
                             settings = settings,
                             selectedMonth = selectedMonth,
-                            ownerDisplayName = adminDisplayName,
+                            ownerDisplayName = AdminConfig.PROPERTY_OWNER_NAME,
                             isPrimaryOwner = isPrimaryOwner,
                             onPrevMonth = { vm.shiftSelectedMonth(-1) },
                             onNextMonth = { vm.shiftSelectedMonth(1) },

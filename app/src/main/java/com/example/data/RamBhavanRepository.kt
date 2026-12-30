@@ -206,7 +206,7 @@ class RamBhavanRepository(
                         "bengaliName" to AdminConfig.PROPERTY_BENGALI_NAME,
                         "address" to "Kolkata, West Bengal",
                         "totalFloors" to 3L,
-                        "ownerName" to displayName.ifBlank { "Owner" }.take(120),
+                        "ownerName" to AdminConfig.PROPERTY_OWNER_NAME,
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp(),
                     )

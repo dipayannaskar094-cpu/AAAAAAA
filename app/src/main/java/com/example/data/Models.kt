@@ -10,6 +10,8 @@ object AdminConfig {
     const val AUTHORIZED_EMAIL = "dipayannaskar094@gmail.com"
     const val PROPERTY_NAME = "RAM BHAVAN"
     const val PROPERTY_BENGALI_NAME = "রাম ভবন"
+    const val PROPERTY_OWNER_NAME = "Ram Kali"
+    const val PROPERTY_OWNER_BENGALI_NAME = "রাম কলি"
     const val TIMEZONE_ID = "Asia/Kolkata"
     const val CURRENCY_SYMBOL = "₹"
 
