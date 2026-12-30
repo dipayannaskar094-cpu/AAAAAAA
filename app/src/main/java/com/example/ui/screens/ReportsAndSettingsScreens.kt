@@ -846,7 +846,7 @@ fun SettingsDialog(
                                     onClick = { if (!isDemo) onSelectAppMode(AppMode.DEMO) },
                                     shape = SegmentedButtonDefaults.itemShape(0, 2),
                                     modifier = Modifier.testTag("mode_demo_button"),
-                                ) { Text("Demo (₹0)") }
+                                ) { Text("Demo (Live)") }
                                 SegmentedButton(
                                     selected = !isDemo,
                                     onClick = { if (isDemo) onSelectAppMode(AppMode.CLIENT) },
@@ -856,7 +856,7 @@ fun SettingsDialog(
                             }
                             Text(
                                 if (isDemo) {
-                                    "Demo Mode active: dashboard shows ₹0/0 while real data stays safe. Database reset is unlocked for you below."
+                                    "Demo / Test Mode active: dashboard updates live as you add rooms, tenants, dues & payments. Database reset to 0 is unlocked below."
                                 } else {
                                     "Client Mode active & locked: nobody else (including co-admins or clients) can switch modes, reset data, or delete any records without signing in as ${AdminConfig.AUTHORIZED_EMAIL}."
                                 },

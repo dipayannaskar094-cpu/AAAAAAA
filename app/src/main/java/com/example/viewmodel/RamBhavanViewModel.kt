@@ -57,6 +57,11 @@ data class OverdueTenantSummary(
     val maxOverdueDays: Int,
 )
 
+data class UpcomingDueItem(
+    val obligation: RentObligation,
+    val daysUntilDue: Int,
+)
+
 data class DashboardMetrics(
     val totalTenants: Int,
     val totalRooms: Int,
@@ -69,6 +74,12 @@ data class DashboardMetrics(
     val recentPayments: List<PaymentRecord>,
     val recentExpenses: List<Expense>,
     val overdueTenants: List<OverdueTenantSummary>,
+    val totalOverdueAmount: Double = 0.0,
+    val overdueObligationsCount: Int = 0,
+    val upcomingDues: List<UpcomingDueItem> = emptyList(),
+    val totalUpcomingAmount: Double = 0.0,
+    val nextUpcomingDueDate: String? = null,
+    val nextUpcomingDueAmount: Double = 0.0,
     val unreadNotifications: Int,
 )
 
@@ -136,36 +147,11 @@ class RamBhavanViewModel(
         tenantsState,
         obligationsState,
         paymentsState,
-        combine(expensesState, notificationsState, selectedMonth, demoZeroMode) { exp, notif, month, demoZero ->
-            Pair(Pair(exp, notif), Pair(month, demoZero))
+        combine(expensesState, notificationsState, selectedMonth) { exp, notif, month ->
+            Triple(exp, notif, month)
         },
     ) { roomsS, tenantsS, obligationsS, paymentsS, nested ->
-        val (expNotif, monthDemo) = nested
-        val (expensesS, notificationsS) = expNotif
-        val (monthKey, isDemoZero) = monthDemo
-
-        if (isDemoZero) {
-            val zeroMonth = MonthlySummary(monthKey, 0.0, 0.0, 0.0, 0.0, 0.0, 0f)
-            val zeroTrend = (-5..0).map { offset ->
-                MonthlySummary(Formatters.shiftMonth(monthKey, offset), 0.0, 0.0, 0.0, 0.0, 0.0, 0f)
-            }
-            return@combine UiState.Success(
-                DashboardMetrics(
-                    totalTenants = 0,
-                    totalRooms = 0,
-                    occupiedRooms = 0,
-                    vacantRooms = 0,
-                    maintenanceRooms = 0,
-                    selectedMonthSummary = zeroMonth,
-                    last6Months = zeroTrend,
-                    expenseByCategory = emptyList(),
-                    recentPayments = emptyList(),
-                    recentExpenses = emptyList(),
-                    overdueTenants = emptyList(),
-                    unreadNotifications = 0,
-                )
-            )
-        }
+        val (expensesS, notificationsS, monthKey) = nested
 
         val error = listOf(roomsS, tenantsS, obligationsS, paymentsS, expensesS, notificationsS)
             .filterIsInstance<UiState.Error>()
@@ -210,11 +196,14 @@ class RamBhavanViewModel(
             .map { it.key to it.value }
 
         val today = Formatters.todayIso()
-        val overdueByTenant = obligations
-            .filter { ob ->
-                val eff = Formatters.effectiveStatus(ob.amountDue, ob.amountPaid, ob.dueDate, today)
-                eff == RentStatus.OVERDUE || ob.remainingAmount > 0.01 && ob.dueDate < today
-            }
+        val overdueObligations = obligations.filter { ob ->
+            ob.remainingAmount > 0.01 &&
+                (Formatters.effectiveStatus(ob.amountDue, ob.amountPaid, ob.dueDate, today) == RentStatus.OVERDUE || ob.dueDate < today)
+        }
+        val overdueIds = overdueObligations.map { it.id }.toSet()
+        val totalOverdueAmount = overdueObligations.sumOf { it.remainingAmount }
+
+        val overdueByTenant = overdueObligations
             .groupBy { it.tenantId }
             .mapNotNull { (tid, obs) ->
                 val tenant = tenants.find { it.id == tid } ?: return@mapNotNull null
@@ -230,6 +219,22 @@ class RamBhavanViewModel(
             }
             .sortedByDescending { it.totalOutstanding }
 
+        val upcomingList = obligations
+            .filter { ob -> ob.remainingAmount > 0.01 && ob.id !in overdueIds }
+            .sortedWith(compareBy<RentObligation> { it.dueDate }.thenBy { it.roomNumber })
+            .map { ob ->
+                UpcomingDueItem(
+                    obligation = ob,
+                    daysUntilDue = Formatters.daysBetween(today, ob.dueDate).coerceAtLeast(0),
+                )
+            }
+        val totalUpcomingAmount = upcomingList.sumOf { it.obligation.remainingAmount }
+        val nextUpcomingDate = upcomingList.firstOrNull()?.obligation?.dueDate
+        val nextUpcomingAmount = if (nextUpcomingDate != null) {
+            upcomingList.filter { it.obligation.dueDate == nextUpcomingDate }
+                .sumOf { it.obligation.remainingAmount }
+        } else 0.0
+
         UiState.Success(
             DashboardMetrics(
                 totalTenants = activeTenants.size,
@@ -243,6 +248,12 @@ class RamBhavanViewModel(
                 recentPayments = payments.take(5),
                 recentExpenses = expenses.take(5),
                 overdueTenants = overdueByTenant,
+                totalOverdueAmount = totalOverdueAmount,
+                overdueObligationsCount = overdueObligations.size,
+                upcomingDues = upcomingList,
+                totalUpcomingAmount = totalUpcomingAmount,
+                nextUpcomingDueDate = nextUpcomingDate,
+                nextUpcomingDueAmount = nextUpcomingAmount,
                 unreadNotifications = notifications.count { !it.read },
             )
         )
@@ -270,9 +281,9 @@ class RamBhavanViewModel(
             res.onSuccess {
                 _messages.tryEmit(
                     if (mode == AppMode.DEMO) {
-                        "Demo Mode active — dashboard shows ₹0/0 while real data stays safe."
+                        "Demo / Test Mode active — dashboard updates live as you add data. Reset to 0 is unlocked in Settings."
                     } else {
-                        "Client Mode active & locked — only ${AdminConfig.AUTHORIZED_EMAIL} can change modes or reset data."
+                        "Client Mode active & locked — only ${AdminConfig.AUTHORIZED_EMAIL} can delete records, change modes, or reset data."
                     }
                 )
                 onComplete(true)
@@ -647,17 +658,6 @@ class RamBhavanViewModel(
     }
 
     fun computePeriodSummary(monthKeys: List<String>): MonthlySummary {
-        if (demoZeroMode.value) {
-            return MonthlySummary(
-                monthKey = if (monthKeys.size == 1) monthKeys.first() else "${monthKeys.first()} to ${monthKeys.last()}",
-                expectedRent = 0.0,
-                collectedRent = 0.0,
-                outstandingRent = 0.0,
-                totalExpenses = 0.0,
-                netProfit = 0.0,
-                collectionPercent = 0f,
-            )
-        }
         val activeTenants = (tenantsState.value as? UiState.Success)?.data
             ?.filter { it.statusEnum == TenantStatus.ACTIVE } ?: emptyList()
         val obligations = (obligationsState.value as? UiState.Success)?.data ?: emptyList()
@@ -692,20 +692,22 @@ class RamBhavanViewModel(
         expenses: List<Expense>,
     ): MonthlySummary {
         val monthObs = obligations.filter { it.billingMonth == monthKey }
-        val expected = if (monthObs.isNotEmpty()) {
-            monthObs.sumOf { it.amountDue }
-        } else {
-            activeTenants.filter { it.moveInDate.take(7) <= monthKey }.sumOf { it.monthlyRent }
-        }
+        val obTenantIds = monthObs.map { it.tenantId }.toSet()
+        // Include active tenants whose first billable month has already arrived even if ledger isn't synced yet,
+        // without fabricating phantom dues during a newly added tenant's move-in month.
+        val ungeneratedExpected = activeTenants
+            .filter { t ->
+                t.id !in obTenantIds &&
+                    t.moveInDate.length >= 7 &&
+                    Formatters.computeFirstDueDate(t.moveInDate, t.billingCycleEnum, t.dueDay.toInt()).first <= monthKey
+            }
+            .sumOf { it.monthlyRent }
+        val expected = monthObs.sumOf { it.amountDue } + ungeneratedExpected
         // Strictly actual rent payments received during the selected month (never unpaid rent or security deposits!)
         val collected = payments
             .filter { it.paymentDate.take(7) == monthKey }
             .sumOf { it.amountPaid }
-        val outstanding = if (monthObs.isNotEmpty()) {
-            monthObs.sumOf { it.remainingAmount }
-        } else {
-            (expected - collected).coerceAtLeast(0.0)
-        }
+        val outstanding = monthObs.sumOf { it.remainingAmount } + ungeneratedExpected
         val totalExpenses = expenses
             .filter { it.monthKey == monthKey }
             .sumOf { it.amount }

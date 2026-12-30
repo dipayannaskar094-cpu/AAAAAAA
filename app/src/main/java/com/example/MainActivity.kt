@@ -255,7 +255,6 @@ private fun RamBhavanMainApp(
 
     val selectedMonth by vm.selectedMonth.collectAsStateWithLifecycle()
     val appMode by vm.appMode.collectAsStateWithLifecycle()
-    val demoZeroMode by vm.demoZeroMode.collectAsStateWithLifecycle()
     val isBusy by vm.isBusy.collectAsStateWithLifecycle()
     val dashboardState by vm.dashboardState.collectAsStateWithLifecycle()
     val roomsState by vm.roomsState.collectAsStateWithLifecycle()
@@ -291,7 +290,7 @@ private fun RamBhavanMainApp(
     }
 
     val notifications = (notificationsState as? UiState.Success)?.data ?: emptyList()
-    val unreadCount = if (demoZeroMode) 0 else notifications.count { !it.read }
+    val unreadCount = notifications.count { !it.read }
     val settings = (settingsState as? UiState.Success)?.data
     val roomsList = (roomsState as? UiState.Success)?.data ?: emptyList()
     val tenantsList = (tenantsState as? UiState.Success)?.data ?: emptyList()

@@ -23,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.AddHome
 import androidx.compose.material.icons.filled.Assessment
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.CheckCircle
@@ -71,6 +72,7 @@ import com.example.util.ContactIntents
 import com.example.util.Formatters
 import com.example.viewmodel.DashboardMetrics
 import com.example.viewmodel.OverdueTenantSummary
+import com.example.viewmodel.UpcomingDueItem
 
 @Composable
 fun DashboardScreen(
@@ -113,16 +115,16 @@ fun DashboardScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "DEMO MODE (₹0 / 0)",
+                                text = "DEMO / TEST MODE (LIVE)",
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold,
                                 color = s.onPendingContainer,
                             )
                             Text(
                                 text = if (isPrimaryOwner) {
-                                    "Real data is safely kept aside. Switch to Client Mode before handing over."
+                                    "Live updates are ON — adding rooms, tenants, dues & payments updates right away. Reset to 0 is unlocked in Settings."
                                 } else {
-                                    "Demo preview is active. Only the primary owner can switch modes."
+                                    "Demo / test mode is active. Only the primary owner can switch modes or delete records."
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = s.onPendingContainer,
@@ -227,6 +229,64 @@ fun DashboardScreen(
                             color = s.gold,
                             trackColor = Color.White.copy(alpha = 0.22f),
                         )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        val hero = state.data
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Surface(
+                                color = if (hero.totalOverdueAmount > 0.01) Color(0xFFEF4444).copy(alpha = 0.24f) else Color.White.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
+                                    Text(
+                                        text = "Total Due (Overdue)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White.copy(alpha = 0.82f),
+                                        maxLines = 1,
+                                    )
+                                    Text(
+                                        text = Formatters.formatInr(hero.totalOverdueAmount),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (hero.totalOverdueAmount > 0.01) Color(0xFFFCA5A5) else Color(0xFF86EFAC),
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                            Surface(
+                                color = Color.White.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
+                                    Text(
+                                        text = if (hero.nextUpcomingDueDate != null) {
+                                            "Next Due • ${Formatters.displayDate(hero.nextUpcomingDueDate)}"
+                                        } else {
+                                            "Next Upcoming Due"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White.copy(alpha = 0.82f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = if (hero.nextUpcomingDueDate != null) {
+                                            Formatters.formatInr(hero.nextUpcomingDueAmount)
+                                        } else {
+                                            "₹0"
+                                        },
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = s.goldContainer,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -316,6 +376,59 @@ fun DashboardScreen(
                             accentContainer = s.pendingContainer,
                             modifier = Modifier.weight(1f),
                         )
+                    }
+                }
+
+                // Total Overdue & Upcoming Due Schedule (across ALL months)
+                item {
+                    SectionHeader(
+                        title = "Due & Upcoming Schedule",
+                        actionText = "Collect Rent",
+                        onAction = onQuickCollectRent,
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    val nextDate = d.nextUpcomingDueDate
+                    val nextDaysLeft = d.upcomingDues.firstOrNull()?.daysUntilDue ?: 0
+                    val nextDueSubtitle = when {
+                        nextDate == null -> "No upcoming rent"
+                        nextDaysLeft == 0 -> "${Formatters.displayDate(nextDate)} (Today)"
+                        nextDaysLeft == 1 -> "${Formatters.displayDate(nextDate)} (Tomorrow)"
+                        else -> "${Formatters.displayDate(nextDate)} (in ${nextDaysLeft}d)"
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        MetricStatCard(
+                            title = "Total Overdue",
+                            value = Formatters.formatInr(d.totalOverdueAmount),
+                            subtitle = if (d.overdueObligationsCount > 0) {
+                                "${d.overdueObligationsCount} pending month(s)"
+                            } else {
+                                "All dues clear"
+                            },
+                            icon = Icons.Filled.Warning,
+                            accentColor = if (d.totalOverdueAmount > 0.01) s.overdue else s.paid,
+                            accentContainer = if (d.totalOverdueAmount > 0.01) s.overdueContainer else s.paidContainer,
+                            modifier = Modifier.weight(1f),
+                        )
+                        MetricStatCard(
+                            title = "Upcoming Due",
+                            value = Formatters.formatInr(d.totalUpcomingAmount),
+                            subtitle = nextDueSubtitle,
+                            icon = Icons.Filled.CalendarMonth,
+                            accentColor = if (d.totalUpcomingAmount > 0.01) s.info else s.paid,
+                            accentContainer = if (d.totalUpcomingAmount > 0.01) s.infoContainer else s.paidContainer,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    if (d.upcomingDues.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            d.upcomingDues.take(5).forEach { item ->
+                                UpcomingDueRow(
+                                    item = item,
+                                    onCollect = onQuickCollectRent,
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -623,6 +736,58 @@ private fun OverdueTenantRow(
             IconButton(onClick = onWhatsApp) {
                 Icon(Icons.Filled.Chat, contentDescription = "WhatsApp reminder", tint = s.paid)
             }
+        }
+    }
+}
+
+@Composable
+private fun UpcomingDueRow(
+    item: UpcomingDueItem,
+    onCollect: () -> Unit,
+) {
+    val s = RamBhavanTheme.status
+    val ob = item.obligation
+    val daysLabel = when (item.daysUntilDue) {
+        0 -> "Due today"
+        1 -> "Tomorrow"
+        else -> "in ${item.daysUntilDue} days"
+    }
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onCollect),
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, s.info.copy(alpha = 0.28f)),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "${ob.tenantName} • Room ${ob.roomNumber}",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "${Formatters.monthLabel(ob.billingMonth)} • Due ${Formatters.displayDate(ob.dueDate)} ($daysLabel)",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = s.info,
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = Formatters.formatInr(ob.remainingAmount),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
         }
     }
 }
